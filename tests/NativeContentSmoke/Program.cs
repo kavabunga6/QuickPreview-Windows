@@ -91,8 +91,8 @@ internal static class Program
             var missingInfo = await FolderPreviewService.ReadPathInfoAsync(Path.Combine(folder, "Missing.txt"), CancellationToken.None);
             Check(fileInfo is { Exists: true, IsDirectory: false, Length: > 0 } && directoryInfo is { Exists: true, IsDirectory: true }, "File and directory metadata are read by the background service.");
             Check(missingInfo is { Exists: false }, "Missing metadata is not mistaken for a directory.");
-            Check(listing.Error is null && listing.Entries.Count == 4 && listing.Entries[0].IsDirectory, "Folder sample retains directories first.");
-            Check(listing.Entries.Skip(1).Select(entry => entry.Name).SequenceEqual(new[] { "file1.txt", "file2.txt", "file10.txt" }), "Bounded folder sample keeps natural name order.");
+            Check(listing.Error is null && !listing.IsTruncated && listing.Entries.Count == 4 && listing.Entries[0].IsDirectory, "Folder listing retains directories first without truncating a complete result.");
+            Check(listing.Entries.Skip(1).Select(entry => entry.Name).SequenceEqual(new[] { "file1.txt", "file2.txt", "file10.txt" }), "Bounded folder listing keeps natural name order.");
             var navigation = await FolderPreviewService.NavigationAsync(Path.Combine(folder, "file2.txt"), CancellationToken.None);
             Check(navigation.Count == 3 && Path.GetFileName(navigation[1]) == "file2.txt", "Standalone navigation is asynchronous and naturally ordered.");
             using (var canceled = new CancellationTokenSource())
@@ -100,9 +100,33 @@ internal static class Program
                 canceled.Cancel();
                 await ExpectAsync<OperationCanceledException>(() => FolderPreviewService.LoadAsync(folder, canceled.Token), "Folder cancellation is checked before enumeration.");
             }
+            var executionMarker = Path.Combine(root, "must-not-be-created-by-folder-preview.txt");
+            var command = Path.Combine(folder, "untrusted-script.cmd");
+            var shortcut = Path.Combine(folder, "untrusted-target.lnk");
+            File.WriteAllText(command, $"@echo off\r\necho executed>\"{executionMarker}\"\r\n");
+            File.WriteAllText(shortcut, "A shortcut is listed as metadata, never resolved or parsed.");
+            var commandHash = Hash(command); var shortcutHash = Hash(shortcut);
+            File.WriteAllText(Path.Combine(folder, "Folder", "nested-should-not-be-listed.txt"), "Only a child of the listed folder.");
+            for (var index = 0; index < 44; index++) File.WriteAllText(Path.Combine(folder, $"extra-{index:000}.txt"), "");
+            var complete = await FolderPreviewService.LoadAsync(folder, CancellationToken.None);
+            Check(complete.Error is null && !complete.IsTruncated && complete.Entries.Count == 50 &&
+                  complete.Entries.Any(entry => entry.Name == "extra-043.txt"),
+                "A folder with more than 24 items returns its complete bounded content for scrolling.");
+            Check(complete.Entries.Any(entry => entry is { Name: "Folder", IsDirectory: true }) &&
+                  complete.Entries.All(entry => entry.Name != "nested-should-not-be-listed.txt"),
+                "Folder listing never recurses into listed subdirectories.");
+            Check(complete.Entries.Any(entry => entry is { Name: "untrusted-script.cmd", IsDirectory: false, Size: > 0 }) &&
+                  complete.Entries.Any(entry => entry is { Name: "untrusted-target.lnk", IsDirectory: false, Size: > 0 }) &&
+                  !File.Exists(executionMarker) && Hash(command) == commandHash && Hash(shortcut) == shortcutHash,
+                "Scripts and shortcuts expose only unchanged metadata and do not execute or create their marker.");
+            var unavailable = await FolderPreviewService.LoadAsync(Path.Combine(root, "Missing directory"), CancellationToken.None);
+            Check(unavailable.Error is not null && unavailable.Entries.Count == 0,
+                "A disappeared directory returns an explicit unavailable listing instead of escaping an I/O error.");
+            await CheckReparsePointMetadataAsync(root);
             for (var index = 0; index < 4100; index++) File.WriteAllText(Path.Combine(folder, $"generated-{index:0000}.txt"), "");
             var bounded = await FolderPreviewService.LoadAsync(folder, CancellationToken.None);
-            Check(bounded.IsTruncated && bounded.Entries.Count == 24, "A large directory returns a bounded sample and reports truncation.");
+            Check(bounded.IsTruncated && bounded.Entries.Count > 24 && bounded.Entries.Count <= 4096,
+                "A large directory returns a scrollable list bounded to 4096 entries and reports truncation.");
             await CheckBlockedReaderAsync();
             Console.WriteLine($"PASS Native content lifecycle and budgets: {_checks} checks.");
         }
@@ -111,6 +135,25 @@ internal static class Program
             var fixtureRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "fixtures")) + Path.DirectorySeparatorChar;
             if (root.StartsWith(fixtureRoot, StringComparison.OrdinalIgnoreCase)) Directory.Delete(root, true);
         }
+    }
+
+    private static async Task CheckReparsePointMetadataAsync(string root)
+    {
+        var target = Path.Combine(root, "own-link-target.bin");
+        File.WriteAllText(target, "The folder reader must not ask this target for its size.");
+        var directory = Path.Combine(root, "Link metadata"); Directory.CreateDirectory(directory);
+        try { File.CreateSymbolicLink(Path.Combine(directory, "file-link.bin"), target); }
+        catch (Exception failure) when (failure is UnauthorizedAccessException ||
+            failure is IOException && (failure.HResult & 0xFFFF) == 1314)
+        {
+            Console.WriteLine("SKIP: File symlink fixture requires Windows Developer Mode or an existing symlink privilege.");
+            return;
+        }
+        var targetHash = Hash(target);
+        var listing = await FolderPreviewService.LoadAsync(directory, CancellationToken.None);
+        Check(listing.Error is null && listing.Entries.Count == 1 &&
+              listing.Entries[0] is { Name: "file-link.bin", IsDirectory: false, Size: null } && Hash(target) == targetHash,
+            "File reparse points remain listed with unknown size without consulting or modifying their target.");
     }
 
     private static async Task CheckBlockedReaderAsync()

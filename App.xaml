@@ -5,48 +5,60 @@
              ShutdownMode="OnExplicitShutdown">
   <Application.Resources>
     <!-- Dark fallback values are replaced by ThemeService at startup. -->
-    <SolidColorBrush x:Key="WindowBackgroundBrush" Color="#F518191D" />
-    <SolidColorBrush x:Key="HeaderBackgroundBrush" Color="#F31D1E23" />
-    <SolidColorBrush x:Key="PreviewBackgroundBrush" Color="#15161A" />
-    <SolidColorBrush x:Key="ImageBackgroundBrush" Color="#0D0E11" />
-    <SolidColorBrush x:Key="CardBackgroundBrush" Color="#24262C" />
-    <SolidColorBrush x:Key="PlayerBarBrush" Color="#EA292B31" />
-    <SolidColorBrush x:Key="CardBorderBrush" Color="#3A3D45" />
-    <SolidColorBrush x:Key="TextPrimaryBrush" Color="#F7F7F8" />
-    <SolidColorBrush x:Key="TextSecondaryBrush" Color="#A9AEB7" />
-    <SolidColorBrush x:Key="ControlFillBrush" Color="#2B2D34" />
-    <SolidColorBrush x:Key="ControlHoverBrush" Color="#383B43" />
-    <SolidColorBrush x:Key="ControlPressedBrush" Color="#454951" />
-    <SolidColorBrush x:Key="ControlStrokeBrush" Color="#42454E" />
-    <SolidColorBrush x:Key="TrackBrush" Color="#5B606A" />
-    <SolidColorBrush x:Key="AccentBrush" Color="#5B7CFF" />
-    <SolidColorBrush x:Key="AccentSoftBrush" Color="#345B7CFF" />
+    <FontFamily x:Key="AppFontFamily">Segoe UI Variable Text, Segoe UI</FontFamily>
+    <SolidColorBrush x:Key="WindowBackgroundBrush" Color="#F7191A1D" />
+    <SolidColorBrush x:Key="WindowSurfaceBrush" Color="#191A1D" />
+    <SolidColorBrush x:Key="HeaderBackgroundBrush" Color="#F51F2024" />
+    <SolidColorBrush x:Key="ToolbarBackgroundBrush" Color="#F31D1E22" />
+    <SolidColorBrush x:Key="PreviewBackgroundBrush" Color="#141518" />
+    <SolidColorBrush x:Key="ImageBackgroundBrush" Color="#0D0E10" />
+    <SolidColorBrush x:Key="CardBackgroundBrush" Color="#242529" />
+    <SolidColorBrush x:Key="ElevatedSurfaceBrush" Color="#2A2B30" />
+    <SolidColorBrush x:Key="PlayerBarBrush" Color="#F02B2C31" />
+    <SolidColorBrush x:Key="CardBorderBrush" Color="#3B3D43" />
+    <SolidColorBrush x:Key="SeparatorBrush" Color="#34363B" />
+    <SolidColorBrush x:Key="TextPrimaryBrush" Color="#F5F5F7" />
+    <SolidColorBrush x:Key="TextSecondaryBrush" Color="#A6A8AE" />
+    <SolidColorBrush x:Key="TextTertiaryBrush" Color="#74777E" />
+    <SolidColorBrush x:Key="ControlFillBrush" Color="#303136" />
+    <SolidColorBrush x:Key="ControlHoverBrush" Color="#3A3B41" />
+    <SolidColorBrush x:Key="ControlPressedBrush" Color="#45464C" />
+    <SolidColorBrush x:Key="ControlStrokeBrush" Color="#484A50" />
+    <SolidColorBrush x:Key="TrackBrush" Color="#5D6067" />
+    <SolidColorBrush x:Key="AccentBrush" Color="#6A8CFF" />
+    <SolidColorBrush x:Key="AccentSoftBrush" Color="#386A8CFF" />
     <SolidColorBrush x:Key="AccentTextBrush" Color="#FFFFFF" />
     <SolidColorBrush x:Key="ToggleThumbBrush" Color="#FFFFFF" />
+    <SolidColorBrush x:Key="FocusRingBrush" Color="#9EB4FF" />
 
     <Style TargetType="TextBlock">
       <Setter Property="TextOptions.TextFormattingMode" Value="Display" />
+      <Setter Property="TextOptions.TextRenderingMode" Value="ClearType" />
     </Style>
 
     <Style TargetType="Button">
+      <Setter Property="FontFamily" Value="{DynamicResource AppFontFamily}" />
+      <Setter Property="FontSize" Value="13" />
+      <Setter Property="MinHeight" Value="34" />
       <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
       <Setter Property="Background" Value="{DynamicResource ControlFillBrush}" />
       <Setter Property="BorderBrush" Value="{DynamicResource ControlStrokeBrush}" />
       <Setter Property="BorderThickness" Value="1" />
-      <Setter Property="Padding" Value="14,8" />
+      <Setter Property="Padding" Value="13,6" />
       <Setter Property="HorizontalContentAlignment" Value="Center" />
       <Setter Property="VerticalContentAlignment" Value="Center" />
       <Setter Property="TextBlock.TextAlignment" Value="Center" />
       <Setter Property="Cursor" Value="Hand" />
       <Setter Property="SnapsToDevicePixels" Value="True" />
       <Setter Property="UseLayoutRounding" Value="True" />
+      <Setter Property="FocusVisualStyle" Value="{x:Null}" />
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="Button">
             <Border x:Name="Chrome" Background="{TemplateBinding Background}"
                     BorderBrush="{TemplateBinding BorderBrush}"
                     BorderThickness="{TemplateBinding BorderThickness}"
-                    CornerRadius="10" Padding="{TemplateBinding Padding}">
+                    CornerRadius="8" Padding="{TemplateBinding Padding}">
               <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
                                 VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
                                 SnapsToDevicePixels="{TemplateBinding SnapsToDevicePixels}"
@@ -59,7 +71,12 @@
               <Trigger Property="IsPressed" Value="True">
                 <Setter TargetName="Chrome" Property="Background" Value="{DynamicResource ControlPressedBrush}" />
               </Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True">
+                <Setter TargetName="Chrome" Property="BorderBrush" Value="{DynamicResource FocusRingBrush}" />
+                <Setter TargetName="Chrome" Property="BorderThickness" Value="2" />
+              </Trigger>
               <Trigger Property="IsEnabled" Value="False">
+                <Setter Property="Cursor" Value="Arrow" />
                 <Setter TargetName="Chrome" Property="Opacity" Value="0.38" />
               </Trigger>
             </ControlTemplate.Triggers>
@@ -69,31 +86,58 @@
     </Style>
 
     <Style x:Key="IconButtonStyle" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
-      <Setter Property="Width" Value="40" />
-      <Setter Property="Height" Value="40" />
+      <Setter Property="Width" Value="34" />
+      <Setter Property="Height" Value="34" />
+      <Setter Property="MinHeight" Value="34" />
       <Setter Property="Padding" Value="0" />
       <Setter Property="FontFamily" Value="Segoe Fluent Icons,Segoe MDL2 Assets" />
       <Setter Property="FontSize" Value="14" />
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderBrush" Value="Transparent" />
+    </Style>
+
+    <Style x:Key="ToolbarButtonStyle" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+      <Setter Property="Height" Value="32" />
+      <Setter Property="MinHeight" Value="32" />
+      <Setter Property="Padding" Value="12,0" />
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderBrush" Value="Transparent" />
+      <Setter Property="FontSize" Value="12.5" />
+    </Style>
+
+    <Style x:Key="LinkButtonStyle" TargetType="Button" BasedOn="{StaticResource ToolbarButtonStyle}">
+      <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
+      <Setter Property="Padding" Value="7,3" />
+      <Setter Property="Height" Value="30" />
+      <Setter Property="MinHeight" Value="30" />
+    </Style>
+
+    <Style x:Key="SupportButtonStyle" TargetType="Button" BasedOn="{StaticResource IconButtonStyle}">
+      <Setter Property="Width" Value="36" />
+      <Setter Property="Height" Value="36" />
+      <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+      <Setter Property="BorderBrush" Value="Transparent" />
+      <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
     </Style>
 
     <Style x:Key="NavigationButtonStyle" TargetType="Button" BasedOn="{StaticResource IconButtonStyle}">
-      <Setter Property="Width" Value="44" />
-      <Setter Property="Height" Value="64" />
-      <Setter Property="FontSize" Value="18" />
+      <Setter Property="Width" Value="40" />
+      <Setter Property="Height" Value="52" />
+      <Setter Property="FontSize" Value="17" />
       <Setter Property="Opacity" Value="0.92" />
     </Style>
 
     <Style x:Key="TransportButtonStyle" TargetType="Button" BasedOn="{StaticResource IconButtonStyle}">
-      <Setter Property="Width" Value="48" />
-      <Setter Property="Height" Value="48" />
+      <Setter Property="Width" Value="44" />
+      <Setter Property="Height" Value="44" />
       <Setter Property="Background" Value="Transparent" />
       <Setter Property="BorderBrush" Value="Transparent" />
       <Setter Property="FontSize" Value="17" />
     </Style>
 
     <Style x:Key="PrimaryTransportButtonStyle" TargetType="Button" BasedOn="{StaticResource TransportButtonStyle}">
-      <Setter Property="Width" Value="52" />
-      <Setter Property="Height" Value="52" />
+      <Setter Property="Width" Value="48" />
+      <Setter Property="Height" Value="48" />
       <Setter Property="Background" Value="{DynamicResource AccentBrush}" />
       <Setter Property="Foreground" Value="{DynamicResource AccentTextBrush}" />
       <Setter Property="BorderBrush" Value="Transparent" />
@@ -102,7 +146,7 @@
           <ControlTemplate TargetType="Button">
             <Border x:Name="Chrome" Background="{TemplateBinding Background}"
                     BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"
-                    CornerRadius="26" Padding="{TemplateBinding Padding}">
+                    CornerRadius="24" Padding="{TemplateBinding Padding}">
               <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
                                 VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
                                 SnapsToDevicePixels="{TemplateBinding SnapsToDevicePixels}" />
@@ -114,6 +158,10 @@
               <Trigger Property="IsPressed" Value="True">
                 <Setter TargetName="Chrome" Property="Opacity" Value="0.72" />
               </Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True">
+                <Setter TargetName="Chrome" Property="BorderBrush" Value="{DynamicResource FocusRingBrush}" />
+                <Setter TargetName="Chrome" Property="BorderThickness" Value="2" />
+              </Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
         </Setter.Value>
@@ -124,6 +172,7 @@
       <Setter Property="Width" Value="46" />
       <Setter Property="Height" Value="26" />
       <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="FocusVisualStyle" Value="{x:Null}" />
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="CheckBox">
@@ -143,6 +192,10 @@
               <Trigger Property="IsMouseOver" Value="True">
                 <Setter TargetName="Track" Property="Opacity" Value="0.88" />
               </Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True">
+                <Setter TargetName="Track" Property="BorderBrush" Value="{DynamicResource FocusRingBrush}" />
+                <Setter TargetName="Track" Property="BorderThickness" Value="2" />
+              </Trigger>
               <Trigger Property="IsEnabled" Value="False">
                 <Setter TargetName="Track" Property="Opacity" Value="0.45" />
                 <Setter TargetName="Thumb" Property="Opacity" Value="0.45" />
@@ -158,7 +211,7 @@
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="RepeatButton">
-            <Border Height="5" CornerRadius="2.5" Background="{TemplateBinding Background}"
+            <Border Height="4" CornerRadius="2" Background="{TemplateBinding Background}"
                     VerticalAlignment="Center" />
           </ControlTemplate>
         </Setter.Value>
@@ -166,8 +219,8 @@
     </Style>
 
     <Style x:Key="SliderThumbStyle" TargetType="Thumb">
-      <Setter Property="Width" Value="16" />
-      <Setter Property="Height" Value="16" />
+      <Setter Property="Width" Value="15" />
+      <Setter Property="Height" Value="15" />
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="Thumb">
@@ -175,6 +228,10 @@
                      Stroke="{DynamicResource WindowBackgroundBrush}" StrokeThickness="2" />
             <ControlTemplate.Triggers>
               <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="ThumbCircle" Property="StrokeThickness" Value="3" />
+              </Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True">
+                <Setter TargetName="ThumbCircle" Property="Stroke" Value="{DynamicResource FocusRingBrush}" />
                 <Setter TargetName="ThumbCircle" Property="StrokeThickness" Value="3" />
               </Trigger>
             </ControlTemplate.Triggers>

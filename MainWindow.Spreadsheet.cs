@@ -24,6 +24,7 @@ public partial class MainWindow
         {
             var workbook = await SpreadsheetPreviewService.LoadAsync(path, token);
             token.ThrowIfCancellationRequested();
+            PrepareHiddenBrowserView(SpreadsheetView);
             _spreadsheetInitializationTask ??= InitializeSpreadsheetWebViewAsync();
             await _spreadsheetInitializationTask.WaitAsync(token);
             token.ThrowIfCancellationRequested();

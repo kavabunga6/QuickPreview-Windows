@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- Open previews with Space from the Windows desktop, including OneDrive and Public desktop items, while retaining Explorer selection and navigation behavior.
+- Refresh preview and settings windows with compact controls, antialiased rounded corners, opaque content surfaces and brief transitions that follow Windows animation preferences. Let ordinary filenames use available header space before truncating.
+- Present prepared content at its final window size without an intermediate loading window; cancel or supersede hidden preparation safely, including browser views.
+- Show a delayed loading message during slow file changes in an already open preview; keep the first opening hidden until ready.
+- Start isolated decoders before WPF UI initialization and leave the installed single-file bundle uncompressed for faster image startup. Keep resource limits in place before decoding; the installer remains compressed.
+- Hide the Visual/Text switcher for folders and files without a readable source representation, preserving loaded visuals and camera state when switching supported formats.
+- Show a virtualized, scrollable folder listing of up to 4,096 top-level entries within a time budget. Read metadata only, without executing files, resolving shortcuts, traversing subfolders or querying sizes for reparse points.
+- Use composition-based WebView2 views for PDF, 3D and spreadsheets inside the transparent WPF frame; keep content stationary during chrome transitions.
+- Arrange browser hosts transparently during file changes so a newly initialized viewer can load behind the progress message without accepting clicks.
+- Refresh the generated 3D screenshot cover and extend the gallery generator with folder contents, settings and capture provenance.
+
 ## 1.3.10 — 2026-11-16
 
 - Reject excessively nested XML before building document trees, including Office/OpenDocument, EPUB and SVG containers; keep ordinary XML available as raw text when formatting is unsafe.

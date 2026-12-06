@@ -21,13 +21,15 @@ if (-not $innoCompiler) {
 New-Item -ItemType Directory -Path $payloadDirectory -Force | Out-Null
 New-Item -ItemType Directory -Path $artifactsDirectory -Force | Out-Null
 
+# Each preview starts a disposable decoder. Avoid decompressing the managed
+# bundle on every request; Inno Setup still compresses the download below.
 dotnet publish (Join-Path $projectDirectory 'QuickPreview.csproj') `
     -c Release `
     -r win-x64 `
     --self-contained true `
     -p:PublishSingleFile=true `
     -p:IncludeNativeLibrariesForSelfExtract=true `
-    -p:EnableCompressionInSingleFile=true `
+    -p:EnableCompressionInSingleFile=false `
     -p:DebugType=None `
     -o $payloadDirectory
 

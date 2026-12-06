@@ -3,7 +3,6 @@ using System.ComponentModel;
 using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
-using System.Text;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
@@ -66,6 +65,13 @@ public partial class MainWindow : Window
     private double _imageZoom = 1;
     private bool _imageFitMode = true;
     private bool _imagePanning;
+    private bool _presentationPending;
+    private UIElement? _preparingBrowserView;
+    private bool _activatePreparedPreview;
+    private bool _resetPreparedWindowSize;
+    private bool _preparedWindowSizeSet;
+    private Func<bool>? _canPresentPreparedPreview;
+    internal bool IsPreviewOpenOrPending => IsVisible || _presentationPending;
     private System.Windows.Point _imagePanStart;
     private double _imagePanHorizontalOffset;
     private double _imagePanVerticalOffset;
@@ -87,8 +93,16 @@ public partial class MainWindow : Window
 
     public void ShowPreview(string path, bool activateWindow = true)
     {
+        _canPresentPreparedPreview = null;
         _navigationEpoch++;
         _ = ShowPreviewAsync(path, rebuildNavigation: true, activateWindow: activateWindow);
+    }
+
+    internal Task ShowPreviewWhenReadyAsync(string path, bool activateWindow, Func<bool> canPresent)
+    {
+        _canPresentPreparedPreview = canPresent;
+        _navigationEpoch++;
+        return ShowPreviewAsync(path, rebuildNavigation: true, activateWindow: activateWindow);
     }
 
     internal void UpdatePreviewFromExplorer(string path)
@@ -108,21 +122,36 @@ public partial class MainWindow : Window
         _currentPath = path;
         _currentPathIsDirectory = false;
         _previewLoading = true;
+        _presentationPending = !IsVisible;
+        _activatePreparedPreview = activateWindow;
+        _resetPreparedWindowSize = !preserveWindow;
+        _preparedWindowSizeSet = false;
         try
         {
             ResetViews();
-            if (!preserveWindow)
+            if (IsVisible && !_presentationPending && WindowState != WindowState.Minimized)
+                _ = ShowLoadingHintWhenSlowAsync(token);
+            if (_presentationPending)
             {
+                if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+                // Establish the native host/DPI without showing an empty window.
+                // Images/audio may replace this size before the first visible frame.
+                Visibility = Visibility.Hidden;
                 SetDefaultWindowSize();
-                BringPreviewToFront(activateWindow);
+                var handle = new System.Windows.Interop.WindowInteropHelper(this).EnsureHandle();
+                var source = System.Windows.Interop.HwndSource.FromHwnd(handle);
+                // EnsureHandle alone intentionally leaves RootVisual unset until
+                // Show. Connect it now so a cold WebView2 has a parent HWND while
+                // the top-level window stays hidden during preparation.
+                if (source is { RootVisual: null }) source.RootVisual = this;
+                ApplyTemplate();
             }
-            else
+            else if (preserveWindow)
             {
                 KeepAboveOriginExplorer();
             }
             FileNameText.Text = Path.GetFileName(path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
             FileMetaText.Text = "Читаем свойства…";
-            _ = RevealLoadingIndicatorAsync(token);
             // Coalesce key repeats before starting parsers and browser navigations.
             // The header follows selection immediately; old content stays hidden.
             if (preserveWindow)
@@ -162,7 +191,15 @@ public partial class MainWindow : Window
         }
         finally
         {
-            if (_previewCancellation?.Token == token) _previewLoading = false;
+            if (_previewCancellation?.Token == token)
+            {
+                var unshown = _presentationPending && !IsVisible;
+                _previewLoading = false;
+                LoadingView.Opacity = 0;
+                _presentationPending = false;
+                _canPresentPreparedPreview = null;
+                if (unshown) HidePreviewWithoutRestoringOriginFocus();
+            }
             QueueBrowserResourceUpdate();
         }
     }
@@ -174,10 +211,14 @@ public partial class MainWindow : Window
     private void HidePreviewCore(bool restoreFocus)
     {
         var restoreExplorerFocus = restoreFocus && IsVisible && ExplorerSelectionService.HasOriginWindow;
+        _presentationPending = false;
+        LoadingView.Opacity = 0;
+        _canPresentPreparedPreview = null;
         _navigationEpoch++;
         ResetBrowserLoadingState();
         _previewLoading = false;
         Hide();
+        RestorePreparingBrowserView();
         _previewCancellation?.Cancel();
         ReleasePdfDocument();
         ReleaseSpreadsheetDocument();
@@ -188,6 +229,9 @@ public partial class MainWindow : Window
         InfoThumbnail.Source = null;
         _nativePdf = null;
         NativePdfImage.Source = null;
+        FolderEntriesList.ItemsSource = null;
+        FolderStatusText.Text = string.Empty;
+        FolderEmptyText.Text = string.Empty;
         ArchiveEntriesList.ItemsSource = null;
         TableRowsList.ItemsSource = null;
         _currentPath = null;
@@ -273,18 +317,6 @@ public partial class MainWindow : Window
             current = GetWindow(current, previousWindow);
         }
         return false;
-    }
-
-    private async Task RevealLoadingIndicatorAsync(CancellationToken token)
-    {
-        try
-        {
-            // Fast local previews should not flash a loading label between files.
-            await Task.Delay(200, token);
-            token.ThrowIfCancellationRequested();
-            LoadingView.Opacity = 1;
-        }
-        catch (OperationCanceledException) { }
     }
 
     private async Task LoadPreviewAsync(string path, PreviewPathInfo pathInfo, CancellationToken token)
@@ -533,6 +565,7 @@ public partial class MainWindow : Window
         _pdfLoading = true;
         try
         {
+            PrepareHiddenBrowserView(PdfView);
             _pdfInitializationTask ??= InitializePdfWebViewAsync();
             await _pdfInitializationTask.WaitAsync(token);
             token.ThrowIfCancellationRequested();
@@ -635,6 +668,7 @@ public partial class MainWindow : Window
         try
         {
             session = await ModelPreviewService.CreateSessionAsync(path, token);
+            PrepareHiddenBrowserView(ModelView);
             _modelInitializationTask ??= InitializeModelWebViewAsync();
             await _modelInitializationTask.WaitAsync(token);
             token.ThrowIfCancellationRequested();
@@ -943,6 +977,9 @@ public partial class MainWindow : Window
         PreviewText.FontSize = 13.5;
         _nativePdf = null;
         NativePdfImage.Source = null;
+        FolderEntriesList.ItemsSource = null;
+        FolderStatusText.Text = string.Empty;
+        FolderEmptyText.Text = string.Empty;
         ArchiveEntriesList.ItemsSource = null;
         TableRowsList.ItemsSource = null;
         InfoThumbnail.Source = null;
@@ -978,8 +1015,50 @@ public partial class MainWindow : Window
 
     private void ShowOnly(UIElement visible)
     {
+        RestorePreparingBrowserView();
+        if (!ReferenceEquals(visible, LoadingView) && _resetPreparedWindowSize && !_preparedWindowSizeSet)
+        {
+            SetDefaultWindowSize();
+            _preparedWindowSizeSet = true;
+        }
         _visualPreviewView = visible;
         ApplyRepresentationVisibility();
+        if (!ReferenceEquals(visible, LoadingView) && _presentationPending &&
+            _previewCancellation is { IsCancellationRequested: false } &&
+            (_canPresentPreparedPreview is null || _canPresentPreparedPreview()))
+        {
+            _presentationPending = false;
+            _canPresentPreparedPreview = null;
+            BringPreviewToFront(_activatePreparedPreview);
+        }
+    }
+
+    private void PrepareHiddenBrowserView(UIElement view)
+    {
+        RestorePreparingBrowserView();
+        if (_presentationPending)
+        {
+            _visualPreviewView = view;
+            ApplyRepresentationVisibility();
+        }
+        else
+        {
+            // A composition browser needs a visible, arranged host to initialize.
+            // Keep it transparent and inert while the loading view remains active.
+            _preparingBrowserView = view;
+            view.Opacity = 0;
+            view.IsHitTestVisible = false;
+            view.Visibility = Visibility.Visible;
+        }
+        UpdateLayout();
+    }
+
+    private void RestorePreparingBrowserView()
+    {
+        if (_preparingBrowserView is not { } view) return;
+        _preparingBrowserView = null;
+        view.Opacity = 1;
+        view.IsHitTestVisible = true;
     }
 
     private void ShowError(string message)
@@ -998,6 +1077,7 @@ public partial class MainWindow : Window
 
     private void SetAudioWindowSize()
     {
+        _preparedWindowSizeSet = true;
         var area = SystemParameters.WorkArea;
         Width = Math.Min(960, area.Width * 0.9);
         Height = Math.Min(540, area.Height * 0.84);
@@ -1006,6 +1086,7 @@ public partial class MainWindow : Window
 
     private void FitWindowToImage(BitmapSource bitmap)
     {
+        _preparedWindowSizeSet = true;
         var area = SystemParameters.WorkArea;
         var dpi = VisualTreeHelper.GetDpi(this);
         _imageNaturalWidth = bitmap.PixelWidth / Math.Max(dpi.DpiScaleX, 1);
@@ -1150,6 +1231,11 @@ public partial class MainWindow : Window
     private void OpenCurrent()
     {
         if (_currentPath is null) return;
+        if (_currentPathIsDirectory)
+        {
+            RevealCurrent();
+            return;
+        }
         TryShellAction(new ProcessStartInfo(_currentPath) { UseShellExecute = true }, "открыть файл");
     }
 
@@ -1198,7 +1284,7 @@ public partial class MainWindow : Window
         }
         else if (e.Key == Key.Enter)
         {
-            OpenCurrent();
+            if (!IsFolderListFocused) OpenCurrent();
             e.Handled = true;
         }
         else if (ImageView.Visibility == Visibility.Visible &&

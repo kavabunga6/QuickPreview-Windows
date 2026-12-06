@@ -15,13 +15,14 @@ public partial class MainWindow
 
     private async Task ConfigureRepresentationsAsync(string path, CancellationToken token)
     {
-        if (!SourcePreviewService.IsCandidate(path)) return;
+        if (_currentPathIsDirectory || !SourcePreviewService.IsCandidate(path)) return;
         var generation = _representationGeneration;
         var available = await SourcePreviewService.CanShowAsync(path, token);
         token.ThrowIfCancellationRequested();
         if (generation != _representationGeneration || !string.Equals(_currentPath, path, StringComparison.OrdinalIgnoreCase)) return;
         _hasSourcePreview = available;
         RepresentationBar.IsEnabled = available;
+        RepresentationBar.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void ResetRepresentations()
@@ -36,6 +37,7 @@ public partial class MainWindow
         PreviewTabs.SelectedIndex = 0;
         _updatingPreviewTabs = false;
         RepresentationBar.IsEnabled = false;
+        RepresentationBar.Visibility = Visibility.Collapsed;
         SourceView.Visibility = Visibility.Collapsed;
         SourcePreviewText.Clear();
         SourceStatusText.Text = string.Empty;
@@ -83,8 +85,9 @@ public partial class MainWindow
     {
         var visible = _sourceSelected ? SourceView : _visualPreviewView ?? LoadingView;
         foreach (var view in new[] { LoadingView, ImageView, TextView, SourceView, PdfView, NativePdfView, ModelView,
-                     TableView, SpreadsheetView, FontView, ArchiveView, VideoView, AudioView, InfoView, ErrorView })
-            view.Visibility = ReferenceEquals(view, visible) ? Visibility.Visible : Visibility.Collapsed;
+                     TableView, SpreadsheetView, FontView, ArchiveView, FolderView, VideoView, AudioView, InfoView, ErrorView })
+            view.Visibility = ReferenceEquals(view, visible) || ReferenceEquals(view, _preparingBrowserView)
+                ? Visibility.Visible : Visibility.Collapsed;
         QueueBrowserResourceUpdate();
     }
 }

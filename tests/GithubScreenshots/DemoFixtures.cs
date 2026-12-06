@@ -74,12 +74,27 @@ internal static class DemoFixtures
 }
 ");
         WriteArchive(paths["archive"], paths);
-        foreach (var path in paths.Values)
+        var folder = Path.Combine(directory, "Workshop");
+        Directory.CreateDirectory(folder);
+        foreach (var (key, name) in new[]
         {
-            File.SetCreationTimeUtc(path, FixedTime);
-            File.SetLastWriteTimeUtc(path, FixedTime);
-        }
+            ("pdf", "Assembly overview.pdf"), ("step", "Bracket.step"), ("spreadsheet", "Inventory.xlsx"),
+            ("image", "Landscape.png"), ("archive", "Package.zip"), ("word", "Project brief.docx"),
+            ("model", "Rotor.stl"), ("json", "Settings.json")
+        }) File.Copy(paths[key], Path.Combine(folder, name));
+        WriteText(Path.Combine(folder, "Notes.txt"), "Workshop assembly notes\nReview the bracket, rotor and inventory before preparing the sample package.\n");
+        foreach (var name in new[] { "Exports", "Models", "Reference" }) Directory.CreateDirectory(Path.Combine(folder, name));
+        paths["folder"] = folder;
+        foreach (var entry in Directory.EnumerateFileSystemEntries(folder, "*", SearchOption.AllDirectories)) SetTime(entry);
+        foreach (var path in paths.Values)
+            SetTime(path);
         return paths;
+    }
+
+    private static void SetTime(string path)
+    {
+        if (Directory.Exists(path)) { Directory.SetCreationTimeUtc(path, FixedTime); Directory.SetLastWriteTimeUtc(path, FixedTime); }
+        else { File.SetCreationTimeUtc(path, FixedTime); File.SetLastWriteTimeUtc(path, FixedTime); }
     }
 
     private static string N(double value) => value.ToString("0.######", Invariant);

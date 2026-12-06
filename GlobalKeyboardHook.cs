@@ -3,7 +3,6 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 
@@ -78,7 +77,7 @@ internal sealed class GlobalKeyboardHook : IDisposable
                 if (!_consumedKeys.Contains(key) && CanHandleSpace())
                 {
                     _consumedKeys.Add(key);
-                    var previewWasVisible = System.Windows.Application.Current.MainWindow is { IsVisible: true };
+                    var previewWasVisible = System.Windows.Application.Current.MainWindow is MainWindow { IsPreviewOpenOrPending: true };
                     var frame = previewWasVisible ? IntPtr.Zero : GetForegroundWindow();
                     var gesture = new ExplorerSpaceGesture(previewWasVisible, frame,
                         ExplorerSelectionService.GetActiveExplorerTab(frame));
@@ -148,6 +147,13 @@ internal sealed class GlobalKeyboardHook : IDisposable
             return !NativeInputHasFocus(foreground) && !PreviewControlNeedsArrowKeys();
 
         var className = GetWindowClass(foreground);
+        if (ExplorerSelectionService.IsDesktopWindow(foreground))
+        {
+            var info = new GuiThreadInfo { Size = Marshal.SizeOf<GuiThreadInfo>() };
+            var view = ExplorerSelectionService.GetActiveExplorerTab(foreground);
+            return GetGUIThreadInfo(GetWindowThreadProcessId(foreground, IntPtr.Zero), ref info) &&
+                (info.Focus == view || IsChild(view, info.Focus)) && !NativeInputHasFocus(foreground);
+        }
         if (!string.Equals(className, "CabinetWClass", StringComparison.Ordinal) &&
             !string.Equals(className, "ExploreWClass", StringComparison.Ordinal))
             return false;
@@ -171,7 +177,7 @@ internal sealed class GlobalKeyboardHook : IDisposable
 
     private static bool CanHandleClose()
     {
-        if (HasModifiers() || System.Windows.Application.Current.MainWindow is not { IsVisible: true })
+        if (HasModifiers() || System.Windows.Application.Current.MainWindow is not MainWindow { IsPreviewOpenOrPending: true })
             return false;
 
         var foreground = GetForegroundWindow();
@@ -193,6 +199,9 @@ internal sealed class GlobalKeyboardHook : IDisposable
 
     private static bool PreviewControlNeedsArrowKeys()
     {
+        if (System.Windows.Application.Current.MainWindow is MainWindow { IsFolderListFocused: true })
+            return true;
+
         for (var current = Keyboard.FocusedElement as DependencyObject; current is not null;)
         {
             if (current is Slider or System.Windows.Controls.ComboBox or PasswordBox or System.Windows.Controls.TabControl or TabItem ||
@@ -303,6 +312,10 @@ internal sealed class GlobalKeyboardHook : IDisposable
 
     [DllImport("user32.dll")]
     private static extern IntPtr GetAncestor(IntPtr window, uint flags);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsChild(IntPtr parent, IntPtr child);
 
     [DllImport("user32.dll")]
     private static extern short GetAsyncKeyState(int key);
