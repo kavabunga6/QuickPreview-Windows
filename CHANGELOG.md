@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.3.11 — 2026-12-06
 
 - Open previews with Space from the Windows desktop, including OneDrive and Public desktop items, while retaining Explorer selection and navigation behavior.
 - Refresh preview and settings windows with compact controls, antialiased rounded corners, opaque content surfaces and brief transitions that follow Windows animation preferences. Let ordinary filenames use available header space before truncating.
