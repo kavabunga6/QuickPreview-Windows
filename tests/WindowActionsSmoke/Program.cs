@@ -3,8 +3,10 @@ using System.IO;
 using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
 using System.Windows.Threading;
 using Microsoft.Web.WebView2.Wpf;
+using WebView2 = Microsoft.Web.WebView2.Wpf.WebView2CompositionControl;
 using QuickPreview;
 
 internal static class Program
@@ -48,6 +50,8 @@ internal static class Program
         _window = new MainWindow(); app.MainWindow = _window;
         _window.ShowPreview(text, activateWindow: false);
         await WaitAsync(() => View("TextView").IsVisible, "text loaded");
+        await CheckWindowChromeAsync(app, text);
+
         var missing = Path.Combine(directory, "removed-original.exe");
         typeof(MainWindow).GetField("_currentPath", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(_window, missing);
         typeof(MainWindow).GetMethod("OpenButton_Click", BindingFlags.Instance | BindingFlags.NonPublic)!
@@ -71,6 +75,89 @@ internal static class Program
         Check(true, "The next preview works after shell and XML failures.");
         Console.WriteLine($"PASS: {_checks} window action and XML fallback checks.");
     }
+
+    private static async Task CheckWindowChromeAsync(App app, string text)
+    {
+        var window = _window ?? throw new InvalidOperationException("Preview fixture has not been created.");
+        CheckNativeHostIsolation();
+
+        var showSettings = typeof(App).GetMethod("ShowSettings", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var settingsField = typeof(App).GetField("_settingsWindow", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        showSettings.Invoke(app, null);
+        var settings = (Window)settingsField.GetValue(app)!;
+        await WaitAsync(() => settings.IsVisible, "settings shown");
+        settings.WindowState = WindowState.Minimized;
+        await WaitAsync(() => settings.WindowState == WindowState.Minimized, "settings minimized");
+        showSettings.Invoke(app, null);
+        await WaitAsync(() => settings.WindowState == WindowState.Normal, "settings restored through tray action");
+        Check(settings.WindowState == WindowState.Normal,
+            "Opening Settings again restores an existing minimized settings window.");
+        settings.Close();
+
+        var animatedChrome = new[]
+        {
+            Control<FrameworkElement>("HeaderChrome"),
+            Control<FrameworkElement>("BottomToolbar")
+        };
+        typeof(MainWindow).GetMethod("AnimatePreviewEntrance", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)!
+            .Invoke(_window, null);
+        if (SystemParameters.ClientAreaAnimation)
+        {
+            Check(animatedChrome.All(HasAnimationClock),
+                "The entrance animation is confined to the header and bottom toolbar.");
+        }
+
+        Click(Control<Button>("ClosePreviewButton"));
+        await WaitAsync(() => !window.IsVisible, "titlebar close");
+        Check(!window.IsVisible, "The titlebar close button hides the reusable preview window.");
+        Check(animatedChrome.All(IsAnimationReset),
+            "Hiding the preview removes chrome animation clocks and restores base opacity and offsets.");
+
+        window.ShowPreview(text, activateWindow: false);
+        await WaitAsync(() => View("TextView").IsVisible &&
+                              ((TextBox)_window.FindName("PreviewText")).Text == "Original window-action fixture.",
+            "preview reopened after titlebar close");
+    }
+
+    private static void CheckNativeHostIsolation()
+    {
+        var violations = new List<string>();
+        foreach (var name in new[] { "PdfWebView", "ModelWebView", "SpreadsheetWebView" })
+        {
+            DependencyObject? current = Control<WebView2>(name);
+            while (current is UIElement element)
+            {
+                if (!element.RenderTransform.Value.IsIdentity || element.Effect is not null ||
+                    Math.Abs(element.Opacity - 1) > 0.0001)
+                {
+                    violations.Add(name + ":" + element.GetType().Name);
+                }
+                if (element is FrameworkElement framework && !framework.LayoutTransform.Value.IsIdentity)
+                    violations.Add(name + ":" + framework.GetType().Name + "(layout)");
+
+                current = VisualTreeHelper.GetParent(current);
+                if (current is Window)
+                    break;
+            }
+        }
+
+        Check(violations.Count == 0,
+            violations.Count == 0
+                ? "WebView2 and every WPF content ancestor remain opaque and transform/effect-free."
+                : "Native WebView content has unsafe WPF composition ancestors: " + string.Join(", ", violations));
+    }
+
+    private static bool HasAnimationClock(FrameworkElement element) =>
+        element.HasAnimatedProperties ||
+        element.RenderTransform is TranslateTransform transform && transform.HasAnimatedProperties;
+
+    private static bool IsAnimationReset(FrameworkElement element) =>
+        !element.HasAnimatedProperties && Math.Abs(element.Opacity - 1) < 0.0001 &&
+        element.RenderTransform is TranslateTransform transform &&
+        !transform.HasAnimatedProperties && Math.Abs(transform.Y) < 0.0001;
+
+    private static T Control<T>(string name) where T : class => (T)_window!.FindName(name);
+    private static void Click(Button button) => button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
 
     private static FrameworkElement View(string name) => (FrameworkElement)_window!.FindName(name);
     private static async Task WaitAsync(Func<bool> ready, string label)

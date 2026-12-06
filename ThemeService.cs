@@ -13,6 +13,7 @@ internal sealed class ThemeService : IDisposable
     private const int DwmUseImmersiveDarkMode = 20;
     private const int DwmUseImmersiveDarkModeBefore20H1 = 19;
     private const int DwmWindowCornerPreference = 33;
+    private const int DwmBorderColor = 34;
 
     private bool _isLightTheme;
 
@@ -44,11 +45,16 @@ internal sealed class ThemeService : IDisposable
         foreach (var (key, value) in palette)
             resources[key] = CreateBrush(value);
 
+        // Keep the content opaque while the outer rounded edge carries alpha.
+        var surfaceColor = palette["WindowBackgroundBrush"];
+        resources["WindowSurfaceBrush"] = CreateBrush(Color.FromRgb(surfaceColor.R, surfaceColor.G, surfaceColor.B));
+
         var accent = ReadAccentColor();
         resources["AccentBrush"] = CreateBrush(accent);
         resources["AccentSoftBrush"] = CreateBrush(Color.FromArgb(_isLightTheme ? (byte)34 : (byte)52,
             accent.R, accent.G, accent.B));
         resources["AccentTextBrush"] = CreateBrush(GetContrastingTextColor(accent));
+        resources["FocusRingBrush"] = CreateBrush(Color.FromArgb(224, accent.R, accent.G, accent.B));
 
         foreach (Window window in System.Windows.Application.Current.Windows)
             ApplyNativeWindowTheme(window);
@@ -99,7 +105,12 @@ internal sealed class ThemeService : IDisposable
 
         var roundedCorners = 2;
         _ = DwmSetWindowAttribute(handle, DwmWindowCornerPreference, ref roundedCorners, sizeof(int));
+
+        var borderColor = ToColorRef((_isLightTheme ? LightPalette : DarkPalette)["CardBorderBrush"]);
+        _ = DwmSetWindowAttribute(handle, DwmBorderColor, ref borderColor, sizeof(int));
     }
+
+    private static int ToColorRef(Color color) => color.R | color.G << 8 | color.B << 16;
 
     private static SolidColorBrush CreateBrush(Color color)
     {
@@ -110,38 +121,46 @@ internal sealed class ThemeService : IDisposable
 
     private static readonly Dictionary<string, Color> DarkPalette = new()
     {
-        ["WindowBackgroundBrush"] = Color.FromArgb(248, 24, 25, 29),
-        ["HeaderBackgroundBrush"] = Color.FromArgb(246, 29, 30, 35),
-        ["PreviewBackgroundBrush"] = Color.FromRgb(20, 21, 25),
-        ["ImageBackgroundBrush"] = Color.FromRgb(12, 13, 16),
-        ["CardBackgroundBrush"] = Color.FromRgb(35, 37, 43),
-        ["PlayerBarBrush"] = Color.FromArgb(238, 42, 44, 51),
-        ["CardBorderBrush"] = Color.FromRgb(58, 61, 70),
-        ["TextPrimaryBrush"] = Color.FromRgb(247, 247, 248),
-        ["TextSecondaryBrush"] = Color.FromRgb(169, 174, 184),
-        ["ControlFillBrush"] = Color.FromRgb(43, 45, 52),
-        ["ControlHoverBrush"] = Color.FromRgb(56, 59, 68),
-        ["ControlPressedBrush"] = Color.FromRgb(69, 73, 82),
-        ["ControlStrokeBrush"] = Color.FromRgb(66, 69, 78),
-        ["TrackBrush"] = Color.FromRgb(91, 96, 106)
+        ["WindowBackgroundBrush"] = Color.FromArgb(249, 25, 26, 29),
+        ["HeaderBackgroundBrush"] = Color.FromArgb(247, 31, 32, 36),
+        ["ToolbarBackgroundBrush"] = Color.FromArgb(245, 29, 30, 34),
+        ["PreviewBackgroundBrush"] = Color.FromRgb(20, 21, 24),
+        ["ImageBackgroundBrush"] = Color.FromRgb(13, 14, 16),
+        ["CardBackgroundBrush"] = Color.FromRgb(36, 37, 41),
+        ["ElevatedSurfaceBrush"] = Color.FromRgb(42, 43, 48),
+        ["PlayerBarBrush"] = Color.FromArgb(240, 43, 44, 49),
+        ["CardBorderBrush"] = Color.FromRgb(59, 61, 67),
+        ["SeparatorBrush"] = Color.FromRgb(52, 54, 59),
+        ["TextPrimaryBrush"] = Color.FromRgb(245, 245, 247),
+        ["TextSecondaryBrush"] = Color.FromRgb(166, 168, 174),
+        ["TextTertiaryBrush"] = Color.FromRgb(116, 119, 126),
+        ["ControlFillBrush"] = Color.FromRgb(48, 49, 54),
+        ["ControlHoverBrush"] = Color.FromRgb(58, 59, 65),
+        ["ControlPressedBrush"] = Color.FromRgb(69, 70, 76),
+        ["ControlStrokeBrush"] = Color.FromRgb(72, 74, 80),
+        ["TrackBrush"] = Color.FromRgb(93, 96, 103)
     };
 
     private static readonly Dictionary<string, Color> LightPalette = new()
     {
-        ["WindowBackgroundBrush"] = Color.FromArgb(250, 247, 247, 249),
-        ["HeaderBackgroundBrush"] = Color.FromArgb(248, 250, 250, 251),
-        ["PreviewBackgroundBrush"] = Color.FromRgb(239, 240, 243),
-        ["ImageBackgroundBrush"] = Color.FromRgb(230, 232, 235),
+        ["WindowBackgroundBrush"] = Color.FromArgb(252, 248, 248, 250),
+        ["HeaderBackgroundBrush"] = Color.FromArgb(250, 246, 246, 248),
+        ["ToolbarBackgroundBrush"] = Color.FromArgb(249, 245, 245, 247),
+        ["PreviewBackgroundBrush"] = Color.FromRgb(237, 238, 241),
+        ["ImageBackgroundBrush"] = Color.FromRgb(229, 231, 234),
         ["CardBackgroundBrush"] = Color.FromRgb(255, 255, 255),
-        ["PlayerBarBrush"] = Color.FromArgb(242, 224, 226, 230),
-        ["CardBorderBrush"] = Color.FromRgb(208, 211, 217),
-        ["TextPrimaryBrush"] = Color.FromRgb(27, 28, 31),
-        ["TextSecondaryBrush"] = Color.FromRgb(94, 98, 106),
-        ["ControlFillBrush"] = Color.FromRgb(235, 236, 239),
-        ["ControlHoverBrush"] = Color.FromRgb(222, 224, 228),
-        ["ControlPressedBrush"] = Color.FromRgb(210, 213, 218),
-        ["ControlStrokeBrush"] = Color.FromRgb(207, 210, 216),
-        ["TrackBrush"] = Color.FromRgb(183, 188, 196)
+        ["ElevatedSurfaceBrush"] = Color.FromRgb(250, 250, 252),
+        ["PlayerBarBrush"] = Color.FromArgb(246, 246, 247, 249),
+        ["CardBorderBrush"] = Color.FromRgb(210, 212, 217),
+        ["SeparatorBrush"] = Color.FromRgb(221, 222, 226),
+        ["TextPrimaryBrush"] = Color.FromRgb(30, 30, 32),
+        ["TextSecondaryBrush"] = Color.FromRgb(101, 103, 110),
+        ["TextTertiaryBrush"] = Color.FromRgb(133, 135, 142),
+        ["ControlFillBrush"] = Color.FromRgb(233, 234, 237),
+        ["ControlHoverBrush"] = Color.FromRgb(221, 222, 226),
+        ["ControlPressedBrush"] = Color.FromRgb(210, 212, 217),
+        ["ControlStrokeBrush"] = Color.FromRgb(205, 207, 212),
+        ["TrackBrush"] = Color.FromRgb(181, 184, 191)
     };
 
     public void Dispose()

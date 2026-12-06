@@ -81,24 +81,44 @@ internal static class FolderPreviewService
         var entries = new List<FolderPreviewEntry>();
         var watch = Stopwatch.StartNew();
         var truncated = false;
-        using var iterator = new DirectoryInfo(path).EnumerateFileSystemInfos().GetEnumerator();
-        while (true)
+        string? error = null;
+        try
         {
-            token.ThrowIfCancellationRequested();
-            if (entries.Count >= MaximumEntries || watch.Elapsed >= ScanBudget) { truncated = true; break; }
-            if (!iterator.MoveNext()) break;
-            token.ThrowIfCancellationRequested();
-            var entry = iterator.Current;
-            long? length = null;
-            if (entry is FileInfo file)
-                try { length = file.Length; }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
-            entries.Add(new(entry.Name, entry is DirectoryInfo, length));
+            // Read only top-level filesystem metadata. Never resolve shell links,
+            // load icons/preview handlers, open file contents or recurse into children.
+            using var iterator = new DirectoryInfo(path).EnumerateFileSystemInfos().GetEnumerator();
+            while (true)
+            {
+                token.ThrowIfCancellationRequested();
+                if (watch.Elapsed >= ScanBudget) { truncated = true; break; }
+                if (!iterator.MoveNext()) break;
+                token.ThrowIfCancellationRequested();
+                if (entries.Count >= MaximumEntries) { truncated = true; break; }
+                var entry = iterator.Current;
+                long? length = null;
+                if (entry is FileInfo file)
+                    try
+                    {
+                        // The enumerated attributes belong to this entry. Asking
+                        // Length for a link/placeholder could consult its target.
+                        if ((file.Attributes & FileAttributes.ReparsePoint) == 0)
+                            length = file.Length;
+                    }
+                    catch (Exception failure) when (failure is IOException or UnauthorizedAccessException) { }
+                entries.Add(new(entry.Name, entry is DirectoryInfo, length));
+            }
+        }
+        catch (Exception failure) when (failure is IOException or UnauthorizedAccessException)
+        {
+            truncated = true;
+            error = entries.Count == 0
+                ? "Содержимое папки временно недоступно. Откройте её в Проводнике."
+                : "Часть содержимого папки недоступна.";
         }
         var sorted = entries.OrderByDescending(entry => entry.IsDirectory)
-            .ThenBy(entry => entry.Name, NaturalComparer.Instance).Take(24).ToArray();
+            .ThenBy(entry => entry.Name, NaturalComparer.Instance).ToArray();
         token.ThrowIfCancellationRequested();
-        return new(sorted, truncated || entries.Count > 24);
+        return new(sorted, truncated, error);
     }
 
     private static IReadOnlyList<string> ReadNavigation(string parent, string current, CancellationToken token)

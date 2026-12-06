@@ -4,7 +4,7 @@ using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Threading;
 using Microsoft.Web.WebView2.Core;
-using Microsoft.Web.WebView2.Wpf;
+using WebView2 = Microsoft.Web.WebView2.Wpf.WebView2CompositionControl;
 
 namespace QuickPreview;
 
@@ -66,7 +66,7 @@ public partial class MainWindow
         { Debug.WriteLine($"QuickPreview PDF release: {exception.GetType().Name}"); }
     }
 
-    private bool BrowserWorkNeeded(WebView2 browser) => IsVisible && WindowState != WindowState.Minimized &&
+    private bool BrowserWorkNeeded(WebView2 browser) => (IsVisible || _presentationPending) && WindowState != WindowState.Minimized &&
         (ReferenceEquals(browser, ModelWebView) ? _modelLoading || ModelView.IsVisible :
          ReferenceEquals(browser, SpreadsheetWebView) ? _spreadsheetLoading || SpreadsheetView.IsVisible :
          _pdfLoading || PdfView.IsVisible);

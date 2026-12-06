@@ -11,6 +11,8 @@ internal enum NavigationDirection { Left = 0x25, Up = 0x26, Right = 0x27, Down =
 internal static class ExplorerSelectionService
 {
     private const int SelectItemFlags = 0x1 | 0x4 | 0x8 | 0x10 | 0x40000000; // select, deselect others, ensure visible, focused item, NO TAKE FOCUS
+    private const int ShellWindowDesktop = 8;
+    private const int ShellWindowNeedDispatch = 1;
     private static IntPtr _originExplorerWindow;
     private static int _originGeneration;
     private static long _originBindingId;
@@ -102,7 +104,7 @@ internal static class ExplorerSelectionService
             {
                 var serviceId = new Guid("4C96BE40-915C-11CF-99D3-00AA004AE837"); // SID_STopLevelBrowser
                 var browserId = typeof(IShellBrowserNative).GUID;
-                if (((IServiceProviderNative)explorer).QueryService(ref serviceId, ref browserId, out browser) < 0 || browser is null ||
+                if (((IServiceProviderNative)explorer.Host).QueryService(ref serviceId, ref browserId, out browser) < 0 || browser is null ||
                     ((IShellBrowserNative)browser).QueryActiveShellView(out shellView) < 0 || shellView is null) return null;
                 var folderView = (IFolderViewNative)shellView;
                 if (folderView.GetCurrentViewMode(out var mode) < 0 ||
@@ -166,7 +168,7 @@ internal static class ExplorerSelectionService
         });
     }
 
-    private static string? NavigateAccessibleGrid(object explorer, object shellView, IFolderViewNative view,
+    private static string? NavigateAccessibleGrid(ShellViewContext explorer, object shellView, IFolderViewNative view,
         int focusedIndex, IntPtr focusedPidl, uint mode, NavigationDirection direction, Func<bool> stillCurrent)
     {
         if (((IShellViewNative)shellView).GetWindow(out var viewWindow) < 0 || viewWindow == IntPtr.Zero ||
@@ -280,7 +282,7 @@ internal static class ExplorerSelectionService
         }
     }
 
-    private static string? NavigateRows(object explorer, object shellView, IntPtr focusedPidl,
+    private static string? NavigateRows(ShellViewContext explorer, object shellView, IntPtr focusedPidl,
         NavigationDirection direction, Func<bool> stillCurrent)
     {
         var view = (IFolderViewNative)shellView;
@@ -373,7 +375,9 @@ internal static class ExplorerSelectionService
     [StructLayout(LayoutKind.Sequential)]
     private struct NativeRect { public int Left; public int Top; public int Right; public int Bottom; }
 
-    private static string? ReadSelectedPath(object explorer)
+    private sealed record ShellViewContext(object Host, object Document);
+
+    private static string? ReadSelectedPath(ShellViewContext explorer)
     {
         object? document = null;
         object? selectedItems = null;
@@ -381,7 +385,7 @@ internal static class ExplorerSelectionService
         object? item = null;
         try
         {
-            document = ((dynamic)explorer).Document;
+            document = explorer.Document;
             selectedItems = ((dynamic)document).SelectedItems();
             var count = (int)((dynamic)selectedItems).Count;
             if (count < 1)
@@ -409,11 +413,10 @@ internal static class ExplorerSelectionService
             ReleaseCom(item);
             ReleaseCom(focused);
             ReleaseCom(selectedItems);
-            ReleaseCom(document);
         }
     }
 
-    private static string? WithExplorerWindow(IntPtr window, Func<object, string?> action, IntPtr expectedTab = default)
+    private static string? WithExplorerWindow(IntPtr window, Func<ShellViewContext, string?> action, IntPtr expectedTab = default)
     {
         object? shell = null;
         object? windows = null;
@@ -431,12 +434,14 @@ internal static class ExplorerSelectionService
 
             dynamic dynamicShell = shell;
             windows = dynamicShell.Windows();
+            if (IsDesktopWindow(window))
+                return WithDesktopWindow(windows, window, tab, action);
             dynamic dynamicWindows = windows;
             var count = (int)dynamicWindows.Count;
 
             for (var index = 0; index < count; index++)
             {
-                object? explorer = null;
+                object? explorer = null, document = null;
                 try
                 {
                     explorer = dynamicWindows.Item(index);
@@ -448,7 +453,8 @@ internal static class ExplorerSelectionService
                         continue;
                     if (GetBrowserWindow(explorer) != tab) continue;
 
-                    return action(explorer);
+                    document = dynamicExplorer.Document;
+                    return document is null ? null : action(new ShellViewContext(explorer, document));
                 }
                 catch (Exception exception) when (exception is COMException or InvalidCastException or RuntimeBinderException)
                 {
@@ -456,6 +462,7 @@ internal static class ExplorerSelectionService
                 }
                 finally
                 {
+                    ReleaseCom(document);
                     ReleaseCom(explorer);
                 }
             }
@@ -473,8 +480,58 @@ internal static class ExplorerSelectionService
         return null;
     }
 
-    internal static IntPtr GetActiveExplorerTab(IntPtr frame) => frame == IntPtr.Zero ? IntPtr.Zero :
-        FindWindowEx(frame, IntPtr.Zero, "ShellTabWindowClass", null) is var tab && tab != IntPtr.Zero ? tab : frame;
+    private static string? WithDesktopWindow(object windows, IntPtr frame, IntPtr expectedView,
+        Func<ShellViewContext, string?> action)
+    {
+        object? desktop = null, browser = null, shellView = null, document = null;
+        try
+        {
+            // The desktop is registered separately from folder windows and is
+            // not returned by ShellWindows.Item. Resolve its live view rather
+            // than listing DesktopDirectory (which misses Public/OneDrive items).
+            object location = 0, root = 0;
+            var handle = 0;
+            desktop = ((dynamic)windows).FindWindowSW(ref location, ref root,
+                ShellWindowDesktop, out handle, ShellWindowNeedDispatch);
+            if (desktop is null) return null;
+            var service = new Guid("4C96BE40-915C-11CF-99D3-00AA004AE837");
+            var browserId = typeof(IShellBrowserNative).GUID;
+            if (((IServiceProviderNative)desktop).QueryService(ref service, ref browserId, out browser) < 0 || browser is null ||
+                ((IShellBrowserNative)browser).QueryActiveShellView(out shellView) < 0 || shellView is null ||
+                ((IShellViewNative)shellView).GetWindow(out var viewWindow) < 0 || viewWindow != expectedView ||
+                !IsDesktopWindow(frame) || GetActiveExplorerTab(frame) != expectedView)
+                return null;
+            var dispatchId = new Guid("00020400-0000-0000-C000-000000000046");
+            if (((IShellViewNative)shellView).GetItemObject(0, ref dispatchId, out document) < 0 || document is null)
+                return null;
+            return action(new ShellViewContext(desktop, document));
+        }
+        finally
+        {
+            ReleaseCom(document);
+            ReleaseCom(shellView);
+            ReleaseCom(browser);
+            ReleaseCom(desktop);
+        }
+    }
+
+    internal static bool IsDesktopWindow(IntPtr window)
+    {
+        if (window == IntPtr.Zero || WindowClass(window) is not ("Progman" or "WorkerW") ||
+            FindWindowEx(window, IntPtr.Zero, "SHELLDLL_DefView", null) == IntPtr.Zero)
+            return false;
+        var shell = GetShellWindow();
+        return shell != IntPtr.Zero && GetWindowThreadProcessId(shell, out var shellProcess) != 0 &&
+            GetWindowThreadProcessId(window, out var windowProcess) != 0 && shellProcess == windowProcess;
+    }
+
+    internal static IntPtr GetActiveExplorerTab(IntPtr frame)
+    {
+        if (frame == IntPtr.Zero) return IntPtr.Zero;
+        if (IsDesktopWindow(frame)) return FindWindowEx(frame, IntPtr.Zero, "SHELLDLL_DefView", null);
+        var tab = FindWindowEx(frame, IntPtr.Zero, "ShellTabWindowClass", null);
+        return tab != IntPtr.Zero ? tab : frame;
+    }
 
     internal static OriginLifetimeState CheckOriginLifetime(ExplorerOriginIdentity identity)
     {
@@ -537,17 +594,18 @@ internal static class ExplorerSelectionService
             object? document = null, folder = null, folderSelf = null, item = null;
             try
             {
-                document = ((dynamic)explorer).Document;
+                document = explorer.Document;
                 folder = ((dynamic)document).Folder;
                 folderSelf = ((dynamic)folder).Self;
-                if (!PathsEqual((string?)((dynamic)folderSelf).Path, parentPath)) return null;
+                if (!IsDesktopWindow(origin) && !PathsEqual((string?)((dynamic)folderSelf).Path, parentPath)) return null;
                 item = ((dynamic)folder).ParseName(itemName);
+                if (item is not null && !PathsEqual((string?)((dynamic)item).Path, path)) return null;
                 if (item is null || !ReferenceEquals(identity, OriginIdentity) || !HasOriginWindow || !IsOriginTabActive) return null;
                 ((dynamic)document).SelectItem(item, SelectItemFlags);
                 selected = true;
                 return path;
             }
-            finally { ReleaseCom(item); ReleaseCom(folderSelf); ReleaseCom(folder); ReleaseCom(document); }
+            finally { ReleaseCom(item); ReleaseCom(folderSelf); ReleaseCom(folder); }
         });
         if (selected && activateWindow && ReferenceEquals(identity, OriginIdentity) && IsOriginTabActive)
             _ = SetForegroundWindow(origin);
@@ -616,6 +674,7 @@ internal static class ExplorerSelectionService
         void AddPropertySheetPages();
         void SaveViewState();
         [PreserveSig] int SelectItem(IntPtr pidl, int flags);
+        [PreserveSig] int GetItemObject(uint flags, ref Guid iid, [MarshalAs(UnmanagedType.Interface)] out object? result);
     }
 
     [ComImport, Guid("43826D1E-E718-42EE-BC55-A1E261C37BFE"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -667,6 +726,9 @@ internal static class ExplorerSelectionService
 
     [DllImport("user32.dll")]
     private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetShellWindow();
 
     [DllImport("user32.dll")]
     private static extern short GetAsyncKeyState(int key);

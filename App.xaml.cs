@@ -39,11 +39,6 @@ public partial class App : System.Windows.Application
 
     private void App_OnStartup(object sender, StartupEventArgs e)
     {
-        if (e.Args.FirstOrDefault() == "--preview-worker")
-        {
-            Environment.Exit(PreviewWorker.Run(e.Args.Skip(1).ToArray()));
-            return;
-        }
         var testMutex = Environment.GetEnvironmentVariable("QUICKPREVIEW_TEST_MUTEX");
         var mutexName = string.IsNullOrWhiteSpace(testMutex)
             ? "QuickPreview.Windows.SingleInstance"
@@ -78,7 +73,12 @@ public partial class App : System.Windows.Application
         _keyboardHook = new GlobalKeyboardHook();
         _keyboardHook.SpacePressed += TogglePreview;
         _keyboardHook.NavigateRequested += direction => _previewWindow?.Navigate(direction);
-        _keyboardHook.CloseRequested += () => _previewWindow?.HidePreview();
+        _keyboardHook.CloseRequested += () =>
+        {
+            _openRequested = false;
+            _openRequestVersion++;
+            _previewWindow?.HidePreview();
+        };
         _keyboardHook.Install();
         _selectionTimer = new DispatcherTimer(DispatcherPriority.Background)
         {
@@ -122,15 +122,15 @@ public partial class App : System.Windows.Application
         if (gesture is null)
         {
             var foreground = GetForegroundWindow();
-            gesture = new ExplorerSpaceGesture(_previewWindow.IsVisible, foreground,
+            gesture = new ExplorerSpaceGesture(_previewWindow.IsPreviewOpenOrPending, foreground,
                 ExplorerSelectionService.GetActiveExplorerTab(foreground));
         }
         // A close gesture queued before Explorer was destroyed must not become
         // an opening gesture after automatic hiding has already completed.
-        if (gesture.PreviewWasVisible && !_previewWindow.IsVisible) return;
+        if (gesture.PreviewWasVisible && !_previewWindow.IsPreviewOpenOrPending) return;
 
         _openRequestVersion++;
-        if (_previewWindow.IsVisible)
+        if (_previewWindow.IsPreviewOpenOrPending)
         {
             _openRequested = false;
             _previewWindow.HidePreview();
@@ -145,7 +145,11 @@ public partial class App : System.Windows.Application
             _requestedOpenForeground = gesture.FrameWindow;
             _requestedOpenTab = gesture.TabWindow;
         }
-        else ExplorerSelectionService.CancelPendingNavigation();
+        else
+        {
+            ExplorerSelectionService.CancelPendingNavigation();
+            _previewWindow.HidePreview();
+        }
         if (_openingPreview || !_openRequested) return;
         _openingPreview = true;
         OpenSelection? attachment = null;
@@ -187,8 +191,9 @@ public partial class App : System.Windows.Application
                 }
                 // The preview validates filesystem metadata through its bounded
                 // reader. A duplicate unbounded SMB stat must not hold opening.
-                _openRequested = false;
-                _previewWindow.ShowPreview(selection.Path!, activateWindow: false);
+                await _previewWindow.ShowPreviewWhenReadyAsync(selection.Path!, activateWindow: false,
+                    () => request == _openRequestVersion && CanShowOpenedSelection(selection, foreground, tab, visibility));
+                if (request == _openRequestVersion) _openRequested = false;
             }
         }
         catch (Exception exception)
@@ -379,7 +384,7 @@ public partial class App : System.Windows.Application
         menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
         menu.Items.Add("О QuickPreview", null, (_, _) =>
             System.Windows.MessageBox.Show(
-                "Выделите файл в Проводнике и нажмите Space.\n\nEsc — закрыть\nEnter — открыть файл\nCtrl+Shift+E — показать в папке",
+                "Выделите файл в Проводнике или на рабочем столе и нажмите Space.\n\nEsc — закрыть\nEnter — открыть файл\nCtrl+Shift+E — показать в папке",
                 "QuickPreview", MessageBoxButton.OK, MessageBoxImage.Information));
         menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
         menu.Items.Add("Выход", null, (_, _) => Shutdown());
@@ -398,6 +403,8 @@ public partial class App : System.Windows.Application
     {
         if (_settingsWindow is { IsVisible: true })
         {
+            if (_settingsWindow.WindowState == WindowState.Minimized)
+                _settingsWindow.WindowState = WindowState.Normal;
             _settingsWindow.Activate();
             return;
         }

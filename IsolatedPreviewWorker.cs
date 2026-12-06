@@ -36,15 +36,19 @@ internal static class IsolatedPreviewWorker
             var start = new ProcessStartInfo(executable)
             {
                 UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden,
+                RedirectStandardInput = true,
                 WorkingDirectory = AppContext.BaseDirectory
             };
-            foreach (var argument in new[] { "--preview-worker", kind, Path.GetFullPath(path), directory })
+            foreach (var argument in new[] { "--preview-worker-contained", kind, Path.GetFullPath(path), directory })
                 start.ArgumentList.Add(argument);
             using var job = new PreviewJob();
             using var process = Process.Start(start) ?? throw new IOException("Не удалось запустить модуль предпросмотра.");
             try
             {
                 job.Assign(process);
+                token.ThrowIfCancellationRequested();
+                await process.StandardInput.WriteLineAsync("QuickPreview-job-ready");
+                process.StandardInput.Close();
                 await process.WaitForExitAsync(token).WaitAsync(timeout, token);
                 var resultPath = Path.Combine(directory, "result.json");
                 if (!File.Exists(resultPath) || new FileInfo(resultPath).Length > 64 * 1024)

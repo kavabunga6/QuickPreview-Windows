@@ -12,6 +12,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.Wpf;
+using WebView2 = Microsoft.Web.WebView2.Wpf.WebView2CompositionControl;
 using QuickPreview;
 
 internal static class Program
@@ -42,13 +43,14 @@ internal static class Program
 
     private static async Task RunAsync(App app)
     {
+        VerifySettingsHeightPolicy();
         var screenshots = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../screenshots", _baseline ? "before" : "after"));
         Directory.CreateDirectory(screenshots);
         var svg = Path.Combine(AppContext.BaseDirectory, "button-layout.svg");
         File.WriteAllText(svg, "<svg xmlns='http://www.w3.org/2000/svg' width='640' height='360'><rect width='640' height='360' rx='24' fill='#195ea6'/><circle cx='470' cy='145' r='75' fill='#8fe3df'/><path d='M55 285 L210 80 L350 285 Z' fill='#f9c66a'/></svg>");
         var step = Path.Combine(AppContext.BaseDirectory, "fixtures/cube.step");
         var plain = Path.Combine(AppContext.BaseDirectory, "Очень длинное имя файла для проверки места заголовка рядом с переключателем и кнопкой закрытия.txt");
-        File.WriteAllText(plain, "Single-representation fixture: the switcher stays visible and disabled.");
+        File.WriteAllText(plain, "Single-representation fixture: the unavailable switcher is fully hidden.");
         var themeType = typeof(App).Assembly.GetType("QuickPreview.ThemeService", true)!;
         using var theme = (IDisposable)Activator.CreateInstance(themeType, nonPublic: true)!;
         var window = new MainWindow();
@@ -72,7 +74,7 @@ internal static class Program
                     var session = Field("_modelSession").GetValue(window)!;
                     await ((Task)session.GetType().GetProperty("Ready")!.GetValue(session)!).WaitAsync(TimeSpan.FromSeconds(45));
                 }
-                await WaitAsync(() => Control<Border>(window, "RepresentationBar").IsVisible && Control<Grid>(window, view).IsVisible && Control<TabControl>(window, "PreviewTabs").IsEnabled == (label != "plain"), label + " visual");
+                await WaitAsync(() => Control<Border>(window, "RepresentationBar").IsVisible == (label != "plain") && Control<Grid>(window, view).IsVisible && Control<TabControl>(window, "PreviewTabs").IsEnabled == (label != "plain"), label + " visual");
                 foreach (var (width, height) in new[] { (1040d, 700d), (520d, 500d) })
                 foreach (var scale in new[] { 1d, 1.25d })
                 {
@@ -122,6 +124,27 @@ internal static class Program
         foreach (var failure in Failures.Distinct()) Console.WriteLine(failure);
     }
 
+    private static void VerifySettingsHeightPolicy()
+    {
+        var calculate = typeof(SettingsWindow).GetMethod("CalculateHeightConstraints", BindingFlags.Static | BindingFlags.NonPublic)!;
+        var compact = ((double MinHeight, double MaxHeight, double Height))calculate.Invoke(null, new object[] { 480d })!;
+        var normal = ((double MinHeight, double MaxHeight, double Height))calculate.Invoke(null, new object[] { 900d })!;
+        var tiny = ((double MinHeight, double MaxHeight, double Height))calculate.Invoke(null, new object[] { 300d })!;
+        var clamp = typeof(SettingsWindow).GetMethod("CalculateClampedCoordinate", BindingFlags.Static | BindingFlags.NonPublic)!;
+        double Clamp(double current, double start, double end, double size) =>
+            (double)clamp.Invoke(null, new object[] { current, start, end, size, 16d })!;
+
+        Check(compact == (420d, 448d, 448d), "settings height fits a 480 DIP working area with 32 DIP margin");
+        Check(normal == (420d, 868d, 520d), "settings retains its preferred size on a normal working area");
+        Check(tiny == (268d, 268d, 268d), "settings lowers MinHeight when the working area is smaller than the preferred minimum");
+        Check(Clamp(100d, 0d, 480d, compact.Height) == 16d,
+            "settings repositions a compact window so its lower edge remains inside the working area");
+        Check(Clamp(100d, 0d, 900d, normal.Height) == 100d,
+            "settings preserves an already valid window position");
+        Check(Clamp(-1400d, -1920d, 0d, normal.Height) == -1400d,
+            "settings preserves a valid position on a secondary monitor");
+    }
+
     private const string DomMeasurements = @"(()=>[...document.querySelectorAll('.actions button')].map(button=>{
       const box=button.getBoundingClientRect(),range=document.createRange();range.selectNodeContents(button);const text=range.getBoundingClientRect();
       return {label:button.textContent,box:{x:box.x,y:box.y,width:box.width,height:box.height},text:{x:text.x,y:text.y,width:text.width,height:text.height},
@@ -150,30 +173,80 @@ internal static class Program
             Check(Math.Abs(dx) <= 1 && Math.Abs(dy) <= 1, scenario + ": label centered in visible control for " + name);
             Check(textBounds.Left >= visibleBounds.Left && textBounds.Right <= visibleBounds.Right && textBounds.Top >= visibleBounds.Top && textBounds.Bottom <= visibleBounds.Bottom, scenario + ": text fits for " + name);
         }
-        var first = Bounds(Control<TabItem>(window, "VisualPreviewTab"), window);
-        var second = Bounds(Control<TabItem>(window, "SourcePreviewTab"), window);
-        Check(Math.Abs(first.Top - second.Top) <= 1 && Math.Abs(first.Bottom - second.Bottom) <= 1, scenario + ": tab top/bottom aligned");
-        Check(Math.Abs(first.Width - second.Width) <= 1, scenario + ": icon segments have equal widths");
-        Check(second.Left - first.Right >= -0.5 && second.Left - first.Right <= 1, scenario + ": icon segments form one switcher");
-        var bar = Bounds(Control<Border>(window, "RepresentationBar"), window);
-        var close = Descendants<Button>((DependencyObject)window.Content).Single(button => button.ToolTip?.ToString()?.StartsWith("Закрыть", StringComparison.Ordinal) == true);
-        var closeBounds = Bounds(close, window);
-        var fileName = Bounds(Control<TextBlock>(window, "FileNameText"), window);
-        Check(Math.Abs(bar.Height - 40) <= 1 && Math.Abs(closeBounds.Height - 40) <= 1, scenario + ": header controls retain matching 40px heights");
-        Check(Math.Abs(bar.Top - closeBounds.Top) <= 1 && Math.Abs(bar.Bottom - closeBounds.Bottom) <= 1, scenario + ": switcher and close share top/bottom bounds");
-        Check(Math.Abs(closeBounds.Left - bar.Right - 8) <= 1, scenario + ": switcher has 8px separation from close");
-        Check(fileName.Right <= bar.Left - 7 && closeBounds.Right <= window.ActualWidth - 7, scenario + ": filename and header controls fit without overlap");
-        Check(first.Left >= bar.Left && second.Right <= bar.Right && first.Top >= bar.Top && second.Bottom <= bar.Bottom, scenario + ": both icon segments fit inside the switcher");
-        var ownWindow = new System.Windows.Interop.WindowInteropHelper(window).Handle;
-        foreach (var name in new[] { "VisualPreviewTab", "SourcePreviewTab" })
+        var representationVisible = Control<Border>(window, "RepresentationBar").IsVisible;
+        var first = representationVisible ? Bounds(Control<TabItem>(window, "VisualPreviewTab"), window) : new Rect();
+        var second = representationVisible ? Bounds(Control<TabItem>(window, "SourcePreviewTab"), window) : new Rect();
+        if (representationVisible)
         {
-            var segment = Control<TabItem>(window, name);
-            var center = segment.PointToScreen(new Point(segment.ActualWidth / 2, segment.ActualHeight / 2));
+            Check(Math.Abs(first.Top - second.Top) <= 1 && Math.Abs(first.Bottom - second.Bottom) <= 1, scenario + ": tab top/bottom aligned");
+            Check(Math.Abs(first.Width - second.Width) <= 1, scenario + ": icon segments have equal widths");
+            Check(second.Left - first.Right >= -0.5 && second.Left - first.Right <= 1, scenario + ": icon segments form one switcher");
+        }
+        else Check(Control<Border>(window, "RepresentationBar").Visibility == Visibility.Collapsed &&
+            !Control<TabControl>(window, "PreviewTabs").IsEnabled, scenario + ": unavailable representation controls are collapsed and disabled");
+        var bar = Bounds(Control<Border>(window, "RepresentationBar"), window);
+        var closeBounds = Bounds(Control<Button>(window, "ClosePreviewButton"), window);
+        var fileName = Bounds(Control<TextBlock>(window, "FileNameText"), window);
+        var fileMeta = Bounds(Control<TextBlock>(window, "FileMetaText"), window);
+        var header = Bounds(Control<Border>(window, "HeaderChrome"), window);
+        var previewContentBounds = Bounds(Control<Border>(window, "PreviewContentHost"), window);
+        var footer = Bounds(Control<Border>(window, "BottomToolbar"), window);
+        var open = Bounds(Control<Button>(window, "OpenFileButton"), window);
+        var reveal = Bounds(Control<Button>(window, "RevealInFolderButton"), window);
+        Check(Math.Abs(header.Height - 56) <= 1 && Math.Abs(footer.Height - 52) <= 1,
+            scenario + ": compact 56px titlebar and 52px toolbar retain their heights");
+        if (representationVisible)
+        {
+            Check(Math.Abs(bar.Height - 34) <= 1, scenario + ": representation switcher retains compact 34px height");
+            Check(Math.Abs(closeBounds.Top - bar.Top) <= 1 && Math.Abs(closeBounds.Bottom - bar.Bottom) <= 1,
+                scenario + ": close and representation controls share top/bottom bounds");
+            Check(Math.Abs(closeBounds.Left - bar.Right - 8) <= 1 && closeBounds.Right <= window.ActualWidth - 8,
+                scenario + ": close control has consistent spacing and fits the right edge");
+        }
+        else Check(closeBounds.Right <= window.ActualWidth - 8 &&
+            Math.Abs(closeBounds.Top + closeBounds.Height / 2 - header.Top - header.Height / 2) <= 1,
+            scenario + ": close remains inset and vertically centered when the switcher is hidden");
+        var titleControl = Control<StackPanel>(window, "HeaderTitle");
+        var title = Bounds(titleControl, window);
+        var actions = Bounds(Control<StackPanel>(window, "HeaderActions"), window);
+        var headerPanel = Bounds((FrameworkElement)titleControl.Parent, window);
+        var expectedTitleLeft = Math.Clamp(headerPanel.Left + (headerPanel.Width - title.Width) / 2,
+            headerPanel.Left, Math.Max(headerPanel.Left, actions.Left - title.Width - 12));
+        Check(Math.Abs(title.Left - expectedTitleLeft) <= 1.5 &&
+              Math.Abs(fileName.Left + fileName.Width / 2 - title.Left - title.Width / 2) <= 1.5 &&
+              Math.Abs(fileMeta.Left + fileMeta.Width / 2 - title.Left - title.Width / 2) <= 1.5,
+            scenario + ": filename and metadata prefer window center, then use available left space without overlapping actions");
+        Check(fileName.Left >= 12 && fileName.Right <= actions.Left - 12 + 1,
+            scenario + ": title stays clear of the currently visible actions");
+        Check(Math.Abs(open.Height - 32) <= 1 && Math.Abs(reveal.Height - 32) <= 1 &&
+              Math.Abs(open.Top - reveal.Top) <= 1 && Math.Abs(open.Bottom - reveal.Bottom) <= 1,
+            scenario + ": bottom actions share compact aligned bounds");
+        Check(Math.Abs(previewContentBounds.Top - header.Bottom) <= 1 && Math.Abs(previewContentBounds.Bottom - footer.Top) <= 1,
+            scenario + ": preview content fills the space between chrome bars without gaps");
+        if (representationVisible)
+            Check(first.Left >= bar.Left && second.Right <= bar.Right && first.Top >= bar.Top && second.Bottom <= bar.Bottom, scenario + ": both icon segments fit inside the switcher");
+        var ownWindow = new System.Windows.Interop.WindowInteropHelper(window).Handle;
+        foreach (var name in new[] { "ClosePreviewButton", "VisualPreviewTab", "SourcePreviewTab" })
+        {
+            var interactive = Control<FrameworkElement>(window, name);
+            if (!interactive.IsVisible) continue;
+            var center = interactive.PointToScreen(new Point(interactive.ActualWidth / 2, interactive.ActualHeight / 2));
             var position = unchecked((ushort)(int)center.X | ((ushort)(int)center.Y << 16));
             var hit = SendMessage(ownWindow, 0x0084, IntPtr.Zero, new IntPtr(position)).ToInt64(); // WM_NCHITTEST
             Check(ownWindow != IntPtr.Zero && hit == 1, scenario + ": " + name + " is a client interaction rather than caption drag"); // HTCLIENT
         }
-        Measurements.Add(new { scenario, header = new { switcher = RectValue(bar), close = RectValue(closeBounds), fileName = RectValue(fileName), enabled = Control<TabControl>(window, "PreviewTabs").IsEnabled } });
+        Measurements.Add(new
+        {
+            scenario,
+            chrome = new
+            {
+                titlebar = RectValue(header), close = RectValue(closeBounds),
+                switcher = RectValue(bar), fileName = RectValue(fileName),
+                fileMeta = RectValue(fileMeta), content = RectValue(previewContentBounds), footer = RectValue(footer),
+                open = RectValue(open), reveal = RectValue(reveal),
+                enabled = Control<TabControl>(window, "PreviewTabs").IsEnabled
+            }
+        });
     }
 
     [DllImport("user32.dll", EntryPoint = "SendMessageW")]
