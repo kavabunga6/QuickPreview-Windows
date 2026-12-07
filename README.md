@@ -103,9 +103,9 @@ The [screenshot generator](tests/GithubScreenshots/README.md) recreates the file
 
 The installer adds QuickPreview to the Start menu and Windows Installed Apps. It also includes a standard uninstaller. The release is self-contained, so a separate .NET installation is not required.
 
-### New in 1.3.11
+### New in 1.3.12
 
-Version 1.3.11 adds desktop preview, the revised window frame, faster image startup and a scrollable folder list. See the [changelog](CHANGELOG.md) and [supported formats and limitations](SUPPORTED_FORMATS.md).
+PNG previews now avoid recompression and a second decode. Two recent rendered images or drawings stay cached for fast reopening, with file-change invalidation and a bounded memory budget. Includes desktop preview, the revised window frame and a scrollable folder list from 1.3.11. See the [changelog](CHANGELOG.md) and [supported formats and limitations](SUPPORTED_FORMATS.md).
 
 ## Settings and startup
 

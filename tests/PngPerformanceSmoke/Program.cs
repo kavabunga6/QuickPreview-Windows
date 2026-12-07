@@ -19,15 +19,18 @@ internal static class Program
     private static readonly Type NativeImages = typeof(App).Assembly.GetType("QuickPreview.NativeImagePreviewService", true)!;
     private static readonly Type Folders = typeof(App).Assembly.GetType("QuickPreview.FolderPreviewService", true)!;
     private static readonly List<object> Measurements = new();
+    private static readonly List<object> CacheMeasurements = new();
     private static readonly List<Exception> Errors = new();
     private static int _exit, _checks;
     private static string _label = "baseline";
     private static int _iterations = 5;
+    private static bool _cacheMiss;
 
     [STAThread]
     private static int Main(string[] args)
     {
         _label = args.FirstOrDefault(value => !value.StartsWith("--", StringComparison.Ordinal)) ?? "baseline";
+        _cacheMiss = args.Contains("--cache-miss", StringComparer.Ordinal);
         var iterationIndex = Array.IndexOf(args, "--iterations");
         if (iterationIndex >= 0 && iterationIndex + 1 < args.Length)
             _iterations = Math.Clamp(int.Parse(args[iterationIndex + 1], CultureInfo.InvariantCulture), 2, 15);
@@ -51,7 +54,9 @@ internal static class Program
                     Units = "milliseconds; first request and median of subsequent requests in this harness, not a cold OS-cache measurement",
                     AssemblySha256 = Hash(typeof(App).Assembly.Location),
                     Iterations = _iterations, Checks = _checks,
-                    Measurements, Errors = Errors.Select(error => error.ToString()).ToArray()
+                    CacheMode = _cacheMiss ? "UI: cleared before every request; Decode: always cache miss" :
+                        "UI: production cache policy, if available; Decode: always cache miss",
+                    Measurements, CacheMeasurements, Errors = Errors.Select(error => error.ToString()).ToArray()
                 };
                 var reportPath = Path.Combine(reportDirectory, _label + ".json");
                 File.WriteAllText(reportPath, JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true }));
@@ -70,8 +75,12 @@ internal static class Program
         var fixtures = new[]
         {
             WriteScreenshot(Path.Combine(root, "Screenshot-like-302x380.png"), 302, 380),
-            WriteScreenshot(Path.Combine(root, "Screenshot-like-1920x1080.png"), 1920, 1080)
+            WriteScreenshot(Path.Combine(root, "Screenshot-like-1920x1080.png"), 1920, 1080),
+            WritePixels(Path.Combine(root, "Detailed-alpha-1920x1080.png"), 1920, 1080, detailed: true),
+            WritePixels(Path.Combine(root, "Gradient-alpha-4000x3000.png"), 4000, 3000, detailed: false)
         };
+        Check(new FileInfo(fixtures[2].Path).Length is >= 1_000_000 and < 3_000_000,
+            "Detailed original PNG reproduces the reported under-3MB input size");
         foreach (var fixture in fixtures)
         {
             var before = Hash(fixture.Path);
@@ -83,6 +92,7 @@ internal static class Program
                 var visible = new List<double>();
                 for (var index = 0; index < _iterations; index++)
                 {
+                    if (_cacheMiss) ClearImageCache();
                     using var frame = new FirstFrame(preview, Path.GetFileName(fixture.Path));
                     var timer = Stopwatch.StartNew();
                     frame.Start(timer);
@@ -94,6 +104,7 @@ internal static class Program
                     var image = ((Image)preview.FindName("PreviewImage")).Source as BitmapSource;
                     Check(image is not null && image.PixelWidth == fixture.Width && image.PixelHeight == fixture.Height,
                         fixture.Name + ": first visible frame uses the original image resolution", quiet: index > 0);
+                    CheckPixels(image!, fixture, quiet: index > 0);
                     preview.HidePreview();
                     await Task.Delay(25);
                 }
@@ -106,10 +117,12 @@ internal static class Program
                 });
                 var decoding = await SampleAsync(async () =>
                 {
+                    ClearImageCache();
                     var result = await CallAsync(NativeImages, "LoadAsync", fixture.Path, CancellationToken.None);
                     var bitmap = (BitmapSource)result!.GetType().GetProperty("Image")!.GetValue(result)!;
                     if (!bitmap.IsFrozen || bitmap.PixelWidth != fixture.Width || bitmap.PixelHeight != fixture.Height)
                         throw new InvalidOperationException("Native PNG decode changed dimensions or returned an unfrozen bitmap");
+                    CheckPixels(bitmap, fixture, quiet: true);
                 });
                 Check(Hash(fixture.Path) == before, fixture.Name + ": source bytes remain unchanged");
                 var measurement = new
@@ -153,6 +166,15 @@ internal static class Program
         {
             Check(error.Message.Contains("64", StringComparison.Ordinal), "400MP PNG is rejected by the metadata pixel budget before decoding");
         }
+        var corrupt = Path.Combine(root, "Corrupt-original.png");
+        File.WriteAllText(corrupt, "Original invalid PNG fixture, not an image.");
+        await ExpectAsync<NotSupportedException>(() => CallAsync(NativeImages, "LoadAsync", corrupt, CancellationToken.None),
+            "Corrupt PNG is rejected without terminating the preview host");
+        var recovered = await CallAsync(NativeImages, "LoadAsync", fixtures[2].Path, CancellationToken.None);
+        CheckPixels((BitmapSource)recovered!.GetType().GetProperty("Image")!.GetValue(recovered)!, fixtures[2]);
+        await CheckPngVariantsAsync(root);
+        CheckRawTransport(root);
+        await CheckImageCacheAsync(root, fixtures);
         Check(Errors.Count == 0, "No asynchronous dispatcher errors");
         Console.WriteLine($"PASS PNG performance: {_checks} invariants; timing is reported without flaky machine-dependent thresholds.");
     }
@@ -209,11 +231,14 @@ internal static class Program
                 worker.StandardInput.Close();
                 await worker.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15));
                 using var result = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(successOutput, "result.json")));
-                var decoded = new BitmapImage();
-                decoded.BeginInit(); decoded.CacheOption = BitmapCacheOption.OnLoad;
-                decoded.UriSource = new Uri(Path.Combine(successOutput, "preview.png")); decoded.EndInit();
+                var transport = Path.Combine(successOutput, "preview.bgra");
+                Check(File.Exists(transport) && !File.Exists(Path.Combine(successOutput, "preview.png")),
+                    "Native PNG returns bounded pixels without recompressing an intermediate PNG");
+                var decoder = typeof(App).Assembly.GetType("QuickPreview.IsolatedPreviewWorker", true)!
+                    .GetMethod("DecodeTransport", BindingFlags.Static | BindingFlags.NonPublic)!;
+                var decoded = (BitmapSource)decoder.Invoke(null, new object[] { transport, CancellationToken.None })!;
                 Check(worker.ExitCode == 0 && result.RootElement.GetProperty("Success").GetBoolean() &&
-                    decoded.PixelWidth == 302 && decoded.PixelHeight == 380,
+                    decoded.PixelWidth == 302 && decoded.PixelHeight == 380 && decoded.IsFrozen,
                     "Correct parent marker releases a successfully contained PNG decode");
             }
             finally { await StopWorkerAsync(worker); }
@@ -236,6 +261,170 @@ internal static class Program
     {
         if (!worker.HasExited) worker.Kill(entireProcessTree: true);
         await worker.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    private static void ClearImageCache()
+    {
+        var type = typeof(App).Assembly.GetType("QuickPreview.RenderedPreviewCache");
+        if (type is null) return; // Supports the same benchmark on the pre-cache baseline.
+        const BindingFlags all = BindingFlags.Static | BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+        var shared = type.GetProperty("Shared", all)?.GetValue(null) ?? type.GetField("Shared", all)?.GetValue(null);
+        if (shared is null) throw new InvalidOperationException("Production image cache has no Shared instance");
+        type.GetMethod("Clear", all)!.Invoke(shared, null);
+    }
+
+    private static async Task CheckImageCacheAsync(string root, IReadOnlyList<Fixture> fixtures)
+    {
+        if (typeof(App).Assembly.GetType("QuickPreview.RenderedPreviewCache") is null) return;
+        ClearImageCache();
+        var a = Path.Combine(root, "Cache-A-detailed.png");
+        var b = Path.Combine(root, "Cache-B-small.png");
+        var c = Path.Combine(root, "Cache-C-large.png");
+        File.Copy(fixtures[2].Path, a, overwrite: true);
+        File.Copy(fixtures[0].Path, b, overwrite: true);
+        File.Copy(fixtures[3].Path, c, overwrite: true);
+        async Task<BitmapSource> Load(string path, CancellationToken token = default)
+        {
+            var result = await CallAsync(NativeImages, "LoadAsync", path, token);
+            return (BitmapSource)result!.GetType().GetProperty("Image")!.GetValue(result)!;
+        }
+        var originalA = await Load(a);
+        var originalB = await Load(b);
+        var gate = (SemaphoreSlim)typeof(App).Assembly.GetType("QuickPreview.IsolatedPreviewWorker", true)!
+            .GetField("Gate", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
+        var cachedLoad = new List<double>();
+        await gate.WaitAsync();
+        try
+        {
+            for (var index = 0; index < _iterations; index++)
+            {
+                var clock = Stopwatch.StartNew();
+                var cached = await Load(a).WaitAsync(TimeSpan.FromSeconds(3));
+                cachedLoad.Add(clock.Elapsed.TotalMilliseconds);
+                Check(ReferenceEquals(originalA, cached),
+                    "A → B → A reuses the same decoded bitmap without entering the occupied decoder gate", quiet: index > 0);
+            }
+            using var canceled = new CancellationTokenSource(); canceled.Cancel();
+            await ExpectAsync<OperationCanceledException>(() => Load(a, canceled.Token),
+                "A canceled request cannot deliver an otherwise valid cached image");
+        }
+        finally { gate.Release(); }
+        using (var unlocked = new FileStream(a, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            Check(unlocked.CanWrite, "Cached images retain no source-file lock");
+        _ = await Load(c);
+        Check(ReferenceEquals(originalA, await Load(a)), "Loading C retains recently used A in the two-image cache");
+        Check(!ReferenceEquals(originalB, await Load(b)), "Loading C evicts least-recently-used B and B decodes again");
+
+        var oldModified = File.GetLastWriteTimeUtc(a);
+        WritePng(BitmapSource.Create(2, 1, 96, 96, PixelFormats.Bgra32, null,
+            new byte[] { 200, 60, 80, 255, 40, 150, 210, 128 }, 8), a);
+        File.SetLastWriteTimeUtc(a, oldModified.AddSeconds(3));
+        var modified = await Load(a);
+        Check(!ReferenceEquals(originalA, modified) && modified.PixelWidth == 2 && modified.PixelHeight == 1,
+            "Editing the same source path invalidates the previously decoded bitmap");
+        CheckPixels(modified, new Fixture(a, "Modified cached PNG", 2, 1, new[]
+        {
+            new PixelSample(0, 0, 200, 60, 80, 255), new PixelSample(1, 0, 40, 150, 210, 128)
+        }));
+        using (var canceled = new CancellationTokenSource())
+        {
+            canceled.Cancel();
+            await ExpectAsync<OperationCanceledException>(() => Load(a, canceled.Token),
+                "Cancellation also rejects the replacement cache entry instead of returning stale pixels");
+        }
+        Check(ReferenceEquals(modified, await Load(a)), "Canceled lookup leaves the current cached pixels available to the next valid request");
+        CacheMeasurements.Add(new
+        {
+            Fixture = fixtures[2].Name, Bytes = new FileInfo(fixtures[2].Path).Length,
+            CachedLoadMs = Summarize(cachedLoad), DecoderGateHeldDuringSamples = true,
+            Capacity = "two images, 128 MiB production budget"
+        });
+        Console.WriteLine("CACHE=" + JsonSerializer.Serialize(CacheMeasurements[^1]));
+        ClearImageCache();
+    }
+
+    private static async Task CheckPngVariantsAsync(string root)
+    {
+        var palettePath = Path.Combine(root, "Original palette-alpha.png");
+        var palette = new BitmapPalette(new[] { Colors.Red, Color.FromArgb(128, 0, 255, 0), Color.FromArgb(0, 0, 0, 255) });
+        WritePng(BitmapSource.Create(3, 1, 96, 96, PixelFormats.Indexed8, palette, new byte[] { 0, 1, 2 }, 3), palettePath);
+        var paletteResult = await CallAsync(NativeImages, "LoadAsync", palettePath, CancellationToken.None);
+        var palettePixels = (BitmapSource)paletteResult!.GetType().GetProperty("Image")!.GetValue(paletteResult)!;
+        CheckPixels(palettePixels, new Fixture(palettePath, "Palette PNG", 3, 1, new[]
+        {
+            new PixelSample(0, 0, 0, 0, 255, 255), new PixelSample(1, 0, 0, 255, 0, 128),
+            new PixelSample(2, 0, 255, 0, 0, 0)
+        }));
+
+        var grayPath = Path.Combine(root, "Original 16-bit-gray.png");
+        var grayBytes = new byte[6];
+        BinaryPrimitives.WriteUInt16LittleEndian(grayBytes.AsSpan(2), 32768);
+        BinaryPrimitives.WriteUInt16LittleEndian(grayBytes.AsSpan(4), 65535);
+        WritePng(BitmapSource.Create(3, 1, 96, 96, PixelFormats.Gray16, null, grayBytes, 6), grayPath);
+        Check(File.ReadAllBytes(grayPath)[24] == 16, "Original grayscale PNG really has 16-bit channels");
+        var grayResult = await CallAsync(NativeImages, "LoadAsync", grayPath, CancellationToken.None);
+        var grayPixels = (BitmapSource)grayResult!.GetType().GetProperty("Image")!.GetValue(grayResult)!;
+        CheckPixels(grayPixels, new Fixture(grayPath, "16-bit grayscale PNG", 3, 1, new[]
+        {
+            new PixelSample(0, 0, 0, 0, 0, 255), new PixelSample(2, 0, 255, 255, 255, 255)
+        }));
+
+        var exifPath = Path.Combine(root, "Original EXIF-rotated.png");
+        _ = WriteScreenshot(exifPath, 24, 16);
+        var originalPng = File.ReadAllBytes(exifPath);
+        var tiff = new byte[] { 73, 73, 42, 0, 8, 0, 0, 0, 1, 0, 18, 1, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0 };
+        var exifChunk = new byte[12 + tiff.Length];
+        BinaryPrimitives.WriteUInt32BigEndian(exifChunk, (uint)tiff.Length);
+        new byte[] { 101, 88, 73, 102 }.CopyTo(exifChunk, 4);
+        tiff.CopyTo(exifChunk.AsSpan(8));
+        BinaryPrimitives.WriteUInt32BigEndian(exifChunk.AsSpan(8 + tiff.Length), Crc(exifChunk.AsSpan(4, 4 + tiff.Length)));
+        using (var output = File.Create(exifPath))
+        {
+            output.Write(originalPng.AsSpan(0, 33)); output.Write(exifChunk); output.Write(originalPng.AsSpan(33));
+        }
+        var before = Hash(exifPath);
+        var rotated = await CallAsync(NativeImages, "LoadAsync", exifPath, CancellationToken.None);
+        var rotatedPixels = (BitmapSource)rotated!.GetType().GetProperty("Image")!.GetValue(rotated)!;
+        Check(rotatedPixels.PixelWidth == 16 && rotatedPixels.PixelHeight == 24 && Hash(exifPath) == before,
+            "PNG eXIf orientation 6 rotates the preview without modifying source bytes");
+    }
+
+    private static void WritePng(BitmapSource source, string path)
+    {
+        var encoder = new PngBitmapEncoder(); encoder.Frames.Add(BitmapFrame.Create(source));
+        using var output = File.Create(path); encoder.Save(output);
+    }
+
+    private static void CheckRawTransport(string root)
+    {
+        var valid = new byte[36];
+        new byte[] { 81, 80, 66, 71, 82, 48, 49, 0 }.CopyTo(valid, 0);
+        BinaryPrimitives.WriteInt32LittleEndian(valid.AsSpan(8), 1);
+        BinaryPrimitives.WriteInt32LittleEndian(valid.AsSpan(12), 1);
+        BinaryPrimitives.WriteInt64LittleEndian(valid.AsSpan(16), BitConverter.DoubleToInt64Bits(96));
+        BinaryPrimitives.WriteInt64LittleEndian(valid.AsSpan(24), BitConverter.DoubleToInt64Bits(96));
+        valid[32] = 37; valid[33] = 94; valid[34] = 231; valid[35] = 255;
+        var path = Path.Combine(root, "Original transport fixture.bgra");
+        var reader = typeof(App).Assembly.GetType("QuickPreview.PreviewBitmapTransport", true)!
+            .GetMethod("Read", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)!;
+        void Reject(byte[] data, string label)
+        {
+            File.WriteAllBytes(path, data);
+            try { reader.Invoke(null, new object[] { path, CancellationToken.None }); }
+            catch (TargetInvocationException failure) when (failure.InnerException is IOException or InvalidDataException or NotSupportedException)
+            { Check(true, label); return; }
+            throw new InvalidOperationException("FAIL: " + label);
+        }
+        var invalidSignature = (byte[])valid.Clone(); invalidSignature[0] = 0;
+        Reject(invalidSignature, "Pixel transport rejects an invalid signature");
+        var invalidDimensions = (byte[])valid.Clone(); BinaryPrimitives.WriteInt32LittleEndian(invalidDimensions.AsSpan(8), int.MaxValue);
+        Reject(invalidDimensions, "Pixel transport rejects huge dimensions before raster allocation");
+        Reject(valid[..^1], "Pixel transport rejects truncated pixel data");
+        Reject(valid.Concat(new byte[] { 0 }).ToArray(), "Pixel transport rejects trailing data");
+        var zeroDpi = (byte[])valid.Clone(); BinaryPrimitives.WriteInt64LittleEndian(zeroDpi.AsSpan(16), 0);
+        Reject(zeroDpi, "Pixel transport rejects zero DPI");
+        var nanDpi = (byte[])valid.Clone(); BinaryPrimitives.WriteInt64LittleEndian(nanDpi.AsSpan(24), BitConverter.DoubleToInt64Bits(double.NaN));
+        Reject(nanDpi, "Pixel transport rejects non-finite DPI");
     }
 
     private static async Task<List<double>> SampleAsync(Func<Task> action)
@@ -318,7 +507,60 @@ internal static class Program
         using (var stream = File.Create(path)) encoder.Save(stream);
         return new Fixture(path, Path.GetFileNameWithoutExtension(path), width, height);
     }
-    private sealed record Fixture(string Path, string Name, int Width, int Height);
+    private static Fixture WritePixels(string path, int width, int height, bool detailed)
+    {
+        var pixels = new byte[width * height * 4];
+        uint state = 0xC0FFEEu;
+        for (var y = 0; y < height; y++)
+        for (var x = 0; x < width; x++)
+        {
+            state ^= state << 13; state ^= state >> 17; state ^= state << 5;
+            var grain = detailed ? (int)(state & 31) : 0;
+            var offset = (y * width + x) * 4;
+            // Correlated grain over smooth color bands produces a deterministic,
+            // detailed photograph-like compressed PNG rather than a tiny UI icon.
+            pixels[offset] = (byte)(48 + x * 96 / width + grain);
+            pixels[offset + 1] = (byte)(32 + y * 144 / height + grain);
+            pixels[offset + 2] = (byte)(64 + (x + y) * 96 / (width + height) + grain);
+            pixels[offset + 3] = detailed ? (byte)255 : (byte)(64 + x * 191 / (width - 1));
+        }
+        var samples = new[]
+        {
+            new PixelSample(0, 0, 37, 94, 231, 255),
+            new PixelSample(width / 4, height / 3, 236, 144, 22, 128),
+            new PixelSample(width / 2, height / 2, 200, 60, 80, 64),
+            new PixelSample(width - 1, height - 1, 255, 255, 255, 0)
+        };
+        foreach (var sample in samples)
+        {
+            var offset = (sample.Y * width + sample.X) * 4;
+            pixels[offset] = sample.B; pixels[offset + 1] = sample.G;
+            pixels[offset + 2] = sample.R; pixels[offset + 3] = sample.A;
+        }
+        var source = BitmapSource.Create(width, height, 96, 96, PixelFormats.Bgra32, null, pixels, width * 4);
+        var encoder = new PngBitmapEncoder(); encoder.Frames.Add(BitmapFrame.Create(source));
+        using (var stream = File.Create(path)) encoder.Save(stream);
+        return new Fixture(path, Path.GetFileNameWithoutExtension(path), width, height, samples);
+    }
+
+    private static void CheckPixels(BitmapSource bitmap, Fixture fixture, bool quiet = false)
+    {
+        if (fixture.Samples is null) return;
+        BitmapSource premultiplied = bitmap.Format == PixelFormats.Pbgra32 ? bitmap :
+            new FormatConvertedBitmap(bitmap, PixelFormats.Pbgra32, null, 0);
+        var actual = new byte[4];
+        foreach (var sample in fixture.Samples)
+        {
+            premultiplied.CopyPixels(new Int32Rect(sample.X, sample.Y, 1, 1), actual, 4, 0);
+            var expected = new[] { sample.B * sample.A / 255d, sample.G * sample.A / 255d, sample.R * sample.A / 255d };
+            if (actual[3] != sample.A || Enumerable.Range(0, 3).Any(channel => Math.Abs(actual[channel] - expected[channel]) > 1))
+                throw new InvalidOperationException($"FAIL: {fixture.Name} pixel/alpha at {sample.X},{sample.Y}; BGRA={string.Join(',', actual)}");
+        }
+        Check(true, fixture.Name + ": opaque, partial and transparent pixels preserve color/alpha", quiet);
+    }
+
+    private sealed record PixelSample(int X, int Y, byte B, byte G, byte R, byte A);
+    private sealed record Fixture(string Path, string Name, int Width, int Height, IReadOnlyList<PixelSample>? Samples = null);
     private sealed class FirstFrame : IDisposable
     {
         private readonly MainWindow _window;

@@ -184,8 +184,14 @@ internal static class Program
         // Hold the real decoder gate to make a slow request deterministic.
         var worker = typeof(App).Assembly.GetType("QuickPreview.IsolatedPreviewWorker", true)!;
         var gate = (SemaphoreSlim)worker.GetField("Gate", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
+        var cacheType = typeof(App).Assembly.GetType("QuickPreview.RenderedPreviewCache", true)!;
+        var cache = cacheType.GetField("Shared", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
+        void ClearCache() => cacheType.GetMethod("Clear", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(cache, null);
         await BeginShow(window, text);
         var size = (window.ActualWidth, window.ActualHeight);
+        // A cached image correctly bypasses the held decoder gate. These cases
+        // specifically exercise a cache miss and delayed loading/cancellation.
+        ClearCache();
         await gate.WaitAsync();
         Task? pending = null;
         try
@@ -200,6 +206,7 @@ internal static class Program
         finally { gate.Release(); if (pending is not null) await pending.WaitAsync(TimeSpan.FromSeconds(15)); }
         Check(View(window, "ImageView").IsVisible && !HintVisible(window), "Ready content replaces the slow-loading hint");
 
+        ClearCache();
         await gate.WaitAsync();
         Task? superseded = null;
         try
@@ -212,6 +219,7 @@ internal static class Program
         }
         finally { gate.Release(); if (superseded is not null) await superseded.WaitAsync(TimeSpan.FromSeconds(15)); }
 
+        ClearCache();
         await gate.WaitAsync();
         Task? canceled = null;
         try
@@ -226,6 +234,7 @@ internal static class Program
         finally { gate.Release(); if (canceled is not null) await canceled.WaitAsync(TimeSpan.FromSeconds(15)); }
 
         var cold = new MainWindow(); app.MainWindow = cold;
+        ClearCache();
         await gate.WaitAsync();
         Task? initial = null;
         try

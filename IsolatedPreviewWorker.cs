@@ -23,12 +23,31 @@ internal static class IsolatedPreviewWorker
 
     private static async Task<RenderedPreview> RenderCoreAsync(string kind, string path, TimeSpan timeout, CancellationToken token)
     {
+        var cacheKey = await RenderedPreviewCache.CreateKeyAsync(kind, path, token);
+        token.ThrowIfCancellationRequested();
+        if (cacheKey is not null && RenderedPreviewCache.Shared.TryGet(cacheKey, out var cached))
+        {
+            token.ThrowIfCancellationRequested();
+            return cached!;
+        }
         await Gate.WaitAsync(token);
         var root = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "QuickPreview", "renders"));
         var directory = Path.GetFullPath(Path.Combine(root, Guid.NewGuid().ToString("N")));
         try
         {
             token.ThrowIfCancellationRequested();
+            // A preceding request may have populated the cache while this one
+            // waited. Refresh the stamp and avoid starting a duplicate decoder.
+            if (cacheKey is not null)
+            {
+                cacheKey = await RenderedPreviewCache.CreateKeyAsync(kind, path, token);
+                token.ThrowIfCancellationRequested();
+                if (cacheKey is not null && RenderedPreviewCache.Shared.TryGet(cacheKey, out cached))
+                {
+                    token.ThrowIfCancellationRequested();
+                    return cached!;
+                }
+            }
             Directory.CreateDirectory(directory);
             var executable = Path.Combine(AppContext.BaseDirectory, "QuickPreview.exe");
             if (!File.Exists(executable))
@@ -56,13 +75,19 @@ internal static class IsolatedPreviewWorker
                 var result = JsonSerializer.Deserialize<PreviewWorkerResult>(await File.ReadAllTextAsync(resultPath, token));
                 if (result is not { Success: true })
                     throw new NotSupportedException(result?.Error ?? "Формат изображения или чертежа не поддерживается.");
-                var imagePath = Path.Combine(directory, "preview.png");
-                if (!File.Exists(imagePath) || new FileInfo(imagePath).Length > 80 * 1024 * 1024)
+                var rawPath = Path.Combine(directory, "preview.bgra");
+                var imagePath = File.Exists(rawPath) ? rawPath : Path.Combine(directory, "preview.png");
+                var maximumBytes = imagePath == rawPath ? PreviewBitmapTransport.MaximumFileBytes : 80L * 1024 * 1024;
+                if (!File.Exists(imagePath) || new FileInfo(imagePath).Length > maximumBytes)
                     throw new IOException("Обработчик не вернул изображение предпросмотра.");
-                // Even the bounded PNG transport can contain millions of pixels.
-                // Decode it away from WPF's input/keyboard-hook dispatcher.
+                // Both bounded pixel transport and legacy PNGs are read away
+                // from WPF's input/keyboard-hook dispatcher.
                 var bitmap = await Task.Run(() => DecodeTransport(imagePath, token), token);
-                return new RenderedPreview(bitmap, result.Summary);
+                token.ThrowIfCancellationRequested();
+                var preview = new RenderedPreview(bitmap, result.Summary);
+                await RenderedPreviewCache.Shared.StoreIfCurrentAsync(cacheKey, preview, token);
+                token.ThrowIfCancellationRequested();
+                return preview;
             }
             catch (TimeoutException)
             {
@@ -88,6 +113,8 @@ internal static class IsolatedPreviewWorker
     private static BitmapSource DecodeTransport(string path, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
+        if (Path.GetExtension(path).Equals(".bgra", StringComparison.OrdinalIgnoreCase))
+            return PreviewBitmapTransport.Read(path, token);
         using var file = File.OpenRead(path);
         var decoder = BitmapDecoder.Create(file, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None);
         var frame = decoder.Frames[0];
