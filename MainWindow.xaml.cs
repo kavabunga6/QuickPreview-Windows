@@ -154,7 +154,7 @@ public partial class MainWindow : Window
             FileMetaText.Text = "Читаем свойства…";
             // Coalesce key repeats before starting parsers and browser navigations.
             // The header follows selection immediately; old content stays hidden.
-            if (preserveWindow)
+            if (preserveWindow && !RenderedPreviewCache.Shared.HasCandidate(path))
                 await Task.Delay(80, token);
             var pathInfo = await FolderPreviewService.ReadPathInfoAsync(path, token);
             token.ThrowIfCancellationRequested();

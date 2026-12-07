@@ -1,5 +1,7 @@
 using System.IO;
 using System.IO.Compression;
+using System.Buffers.Binary;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using ImageMagick;
 using ImageMagick.Configuration;
@@ -40,6 +42,17 @@ internal static class PreviewWorker
     }
 
     private static PreviewWorkerResult RenderImage(string path, string outputDirectory, bool preserveResolution)
+    {
+        // A regular PNG needs neither ImageMagick startup nor another expensive
+        // lossless compression pass. Keep decoding in the same contained child.
+        if (preserveResolution && Path.GetExtension(path).Equals(".png", StringComparison.OrdinalIgnoreCase))
+            return RenderNativePng(path, outputDirectory);
+        return RenderMagickImage(path, outputDirectory, preserveResolution);
+    }
+
+    // Do not let the fast PNG branch JIT/load the general-purpose native engine.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static PreviewWorkerResult RenderMagickImage(string path, string outputDirectory, bool preserveResolution)
     {
         var configuration = ConfigurationFiles.Default;
         configuration.Policy.Data = @"
@@ -129,6 +142,121 @@ internal static class PreviewWorker
     {
         if (width == 0 || height == 0 || width > 32768 || height > 32768 || (ulong)width * height > 64_000_000)
             throw new NotSupportedException("Изображение слишком большое для быстрого предпросмотра (более 64 Мп или 32768 пикселей по стороне).");
+    }
+
+    private static PreviewWorkerResult RenderNativePng(string path, string directory)
+    {
+        using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        var information = ReadPngInformation(input);
+        input.Position = 0;
+        var decoder = new PngBitmapDecoder(input, BitmapCreateOptions.DelayCreation | BitmapCreateOptions.PreservePixelFormat,
+            BitmapCacheOption.None);
+        if (decoder.Frames.Count is 0 or > 256)
+            throw new NotSupportedException("В изображении слишком много кадров для быстрого предпросмотра.");
+        var frame = decoder.Frames[0];
+        ValidateNativeDimensions((uint)frame.PixelWidth, (uint)frame.PixelHeight);
+        if (frame.PixelWidth != information.Width || frame.PixelHeight != information.Height)
+            throw new NotSupportedException("Размеры изображения изменились во время чтения.");
+
+        var transforms = new TransformGroup();
+        switch (information.Orientation)
+        {
+            case 2: transforms.Children.Add(new ScaleTransform(-1, 1)); break;
+            case 3: transforms.Children.Add(new RotateTransform(180)); break;
+            case 4: transforms.Children.Add(new ScaleTransform(1, -1)); break;
+            case 5: transforms.Children.Add(new ScaleTransform(-1, 1)); transforms.Children.Add(new RotateTransform(270)); break;
+            case 6: transforms.Children.Add(new RotateTransform(90)); break;
+            case 7: transforms.Children.Add(new ScaleTransform(-1, 1)); transforms.Children.Add(new RotateTransform(90)); break;
+            case 8: transforms.Children.Add(new RotateTransform(270)); break;
+        }
+        BitmapSource oriented = transforms.Children.Count == 0 ? frame : new TransformedBitmap(frame, transforms);
+        var ratio = Math.Min(1, Math.Min(Math.Sqrt(16_000_000d / ((double)oriented.PixelWidth * oriented.PixelHeight)),
+            16384d / Math.Max(oriented.PixelWidth, oriented.PixelHeight)));
+        if (ratio < 1) ratio *= 0.9999; // WIC rounds transformed dimensions up.
+        BitmapSource image = ratio < 1 ? new TransformedBitmap(oriented, new ScaleTransform(ratio, ratio)) : oriented;
+        PreviewBitmapTransport.Write(image, directory);
+        return new PreviewWorkerResult(true, $"{oriented.PixelWidth} × {oriented.PixelHeight}" +
+            (ratio < 1 ? $" · уменьшено для предпросмотра до {image.PixelWidth} × {image.PixelHeight}" : string.Empty));
+    }
+
+    private static (uint Width, uint Height, ushort Orientation) ReadPngInformation(Stream input)
+    {
+        Span<byte> header = stackalloc byte[33];
+        ReadPngBytes(input, header);
+        if (BinaryPrimitives.ReadUInt64BigEndian(header) != 0x89504E470D0A1A0A ||
+            BinaryPrimitives.ReadUInt32BigEndian(header[8..]) != 13 ||
+            BinaryPrimitives.ReadUInt32BigEndian(header[12..]) != 0x49484452) // IHDR
+            throw new NotSupportedException("Файл не содержит корректного изображения PNG.");
+        var width = BinaryPrimitives.ReadUInt32BigEndian(header[16..]);
+        var height = BinaryPrimitives.ReadUInt32BigEndian(header[20..]);
+        // Reject hostile dimensions before WIC creates/decodes a full pixel buffer.
+        ValidateNativeDimensions(width, height);
+
+        ushort orientation = 1;
+        Span<byte> chunk = stackalloc byte[8];
+        Span<byte> count = stackalloc byte[4];
+        while (input.Position < input.Length)
+        {
+            ReadPngBytes(input, chunk);
+            var length = BinaryPrimitives.ReadUInt32BigEndian(chunk);
+            var type = BinaryPrimitives.ReadUInt32BigEndian(chunk[4..]);
+            if (input.Length - input.Position < 4 || length > input.Length - input.Position - 4)
+                throw new NotSupportedException("Данные изображения PNG повреждены.");
+            var end = input.Position + length + 4; // Includes the chunk CRC.
+            if (type == 0x6163544C) // acTL: bound declared APNG frames as well.
+            {
+                if (length != 8) throw new NotSupportedException("Данные изображения PNG повреждены.");
+                ReadPngBytes(input, count);
+                if (BinaryPrimitives.ReadUInt32BigEndian(count) is 0 or > 256)
+                    throw new NotSupportedException("В изображении слишком много кадров для быстрого предпросмотра.");
+            }
+            else if (type == 0x65584966) // eXIf contains a TIFF IFD, not JPEG's /app1 path.
+                orientation = ReadPngExifOrientation(input, length);
+            input.Position = end;
+            if (type == 0x49454E44) break; // IEND
+        }
+        return (width, height, orientation);
+    }
+
+    private static ushort ReadPngExifOrientation(Stream input, long length)
+    {
+        if (length < 8) return 1;
+        var start = input.Position;
+        Span<byte> header = stackalloc byte[8];
+        ReadPngBytes(input, header);
+        var littleEndian = header[0] == 0x49 && header[1] == 0x49;
+        if (!littleEndian && !(header[0] == 0x4D && header[1] == 0x4D)) return 1;
+        if (PngExifUInt16(header[2..], littleEndian) != 42) return 1;
+        var offset = PngExifUInt32(header[4..], littleEndian);
+        if (offset < 8 || offset > length - 2) return 1;
+        input.Position = start + offset;
+        Span<byte> entry = stackalloc byte[12];
+        ReadPngBytes(input, entry[..2]);
+        var entries = PngExifUInt16(entry, littleEndian);
+        if (entries * 12L > start + length - input.Position) return 1;
+        for (var index = 0; index < entries; index++)
+        {
+            ReadPngBytes(input, entry);
+            if (PngExifUInt16(entry, littleEndian) != 0x112) continue;
+            if (PngExifUInt16(entry[2..], littleEndian) != 3 || PngExifUInt32(entry[4..], littleEndian) != 1) return 1;
+            var value = PngExifUInt16(entry[8..], littleEndian);
+            return value is >= 1 and <= 8 ? value : (ushort)1;
+        }
+        return 1;
+    }
+
+    private static ushort PngExifUInt16(ReadOnlySpan<byte> bytes, bool littleEndian) => littleEndian
+        ? BinaryPrimitives.ReadUInt16LittleEndian(bytes) : BinaryPrimitives.ReadUInt16BigEndian(bytes);
+    private static uint PngExifUInt32(ReadOnlySpan<byte> bytes, bool littleEndian) => littleEndian
+        ? BinaryPrimitives.ReadUInt32LittleEndian(bytes) : BinaryPrimitives.ReadUInt32BigEndian(bytes);
+    private static void ReadPngBytes(Stream input, Span<byte> bytes)
+    {
+        while (!bytes.IsEmpty)
+        {
+            var read = input.Read(bytes);
+            if (read == 0) throw new NotSupportedException("Данные изображения PNG повреждены.");
+            bytes = bytes[read..];
+        }
     }
 
     private static PreviewWorkerResult RenderNativeWic(string path, string directory)

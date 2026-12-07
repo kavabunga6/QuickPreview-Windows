@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.12 — 2026-12-08
+
+- Decode ordinary PNGs through Windows WIC inside the resource-limited worker and transfer bounded pixels directly, avoiding native engine startup, PNG recompression and a second PNG decode. Preserve transparency, palette/16-bit input, EXIF orientation and size limits.
+- Keep two recent rendered image/drawing previews in an LRU cache with a 128 MiB pixel budget. Reuse unchanged files without launching a decoder; invalidate modified/replaced files, and never cache failed, canceled or superseded input versions.
+- Extend performance regressions with a detailed 2.7 MB PNG, a 12 MP transparent image, malformed pixel transport and cache-hit/eviction/invalidation checks.
+
 ## 1.3.11 — 2026-12-06
 
 - Open previews with Space from the Windows desktop, including OneDrive and Public desktop items, while retaining Explorer selection and navigation behavior.

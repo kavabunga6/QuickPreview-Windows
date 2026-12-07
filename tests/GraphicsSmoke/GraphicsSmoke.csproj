@@ -6,6 +6,9 @@
   <ItemGroup>
     <ProjectReference Include="../../QuickPreview.csproj" />
     <Compile Include="../../IsolatedPreviewWorker.cs" Link="IsolatedPreviewWorker.cs" />
+    <Compile Include="../../PreviewBitmapTransport.cs" Link="PreviewBitmapTransport.cs" />
+    <Compile Include="../../RenderedPreviewCache.cs" Link="RenderedPreviewCache.cs" />
+    <Compile Include="../../FolderPreviewService.cs" Link="FolderPreviewService.cs" />
   </ItemGroup>
   <ItemGroup><None Update="fixtures/**/*" CopyToOutputDirectory="PreserveNewest" /></ItemGroup>
 </Project>
