@@ -31,7 +31,9 @@ public partial class MainWindow
                 _previewCancellation?.Cancel();
                 DisposeModelPreview();
                 ReleaseSpreadsheetDocument();
-                PdfWebView.CoreWebView2?.Stop();
+                try { PdfWebView.CoreWebView2?.Stop(); }
+                catch (Exception exception) when (exception is COMException or InvalidOperationException or ObjectDisposedException)
+                { Debug.WriteLine($"QuickPreview PDF stop: {exception.GetType().Name}"); }
                 _modelLoading = _pdfLoading = _spreadsheetLoading = false;
                 ShowOnly(LoadingView);
             }
@@ -55,10 +57,10 @@ public partial class MainWindow
 
     private void ReleasePdfDocument()
     {
-        var core = PdfWebView.CoreWebView2;
-        if (core is null) return;
         try
         {
+            var core = PdfWebView.CoreWebView2;
+            if (core is null) return;
             core.Stop();
             if (core.Source != "about:blank") core.Navigate("about:blank");
         }
@@ -86,10 +88,10 @@ public partial class MainWindow
 
     private async Task UpdateBrowserResourcesAsync(WebView2 browser)
     {
-        var core = browser.CoreWebView2;
-        if (core is null) return;
         try
         {
+            var core = browser.CoreWebView2;
+            if (core is null) return;
             if (BrowserWorkNeeded(browser))
             {
                 ResumeBrowser(browser);
@@ -118,10 +120,13 @@ public partial class MainWindow
     private void ResumeBrowser(WebView2 browser)
     {
         browser.Visibility = Visibility.Visible;
-        var core = browser.CoreWebView2;
-        if (core is null) return;
-        try { core.Resume(); }
-        catch (Exception exception) when (exception is COMException or InvalidOperationException or NotImplementedException)
+        try
+        {
+            var core = browser.CoreWebView2;
+            if (core is null) return;
+            core.Resume();
+        }
+        catch (Exception exception) when (exception is COMException or InvalidOperationException or ObjectDisposedException or NotImplementedException)
         { Debug.WriteLine($"QuickPreview browser resume: {exception.GetType().Name}"); }
         ApplyBrowserProcessPriorities();
     }

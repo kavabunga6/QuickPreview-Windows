@@ -103,9 +103,9 @@ The [screenshot generator](tests/GithubScreenshots/README.md) recreates the file
 
 The installer adds QuickPreview to the Start menu and Windows Installed Apps. It also includes a standard uninstaller. The release is self-contained, so a separate .NET installation is not required.
 
-### New in 1.3.12
+### New in 1.3.13
 
-PNG previews now avoid recompression and a second decode. Two recent rendered images or drawings stay cached for fast reopening, with file-change invalidation and a bounded memory budget. Includes desktop preview, the revised window frame and a scrollable folder list from 1.3.11. See the [changelog](CHANGELOG.md) and [supported formats and limitations](SUPPORTED_FORMATS.md).
+Adds a resource-limited Rust module for images, document/archive/spreadsheet parsing, technical inspection and 3D preflight, with existing renderers retained where needed. Photos replace each other directly without animation or a blank intermediate frame, fit immediately and use an adaptive window size. Two recent rendered images or drawings remain cached for fast reopening. Timing diagnostics are available only in the [Debug build](docs/DEBUG_PREVIEW.md). See the [changelog](CHANGELOG.md), [backend boundaries and measurements](docs/RUST_BACKEND.md), and [supported formats and limitations](SUPPORTED_FORMATS.md).
 
 ## Settings and startup
 
@@ -117,14 +117,21 @@ Requirements:
 
 - Windows 10 or 11, x64
 - [.NET 6 SDK](https://dotnet.microsoft.com/download/dotnet/6.0)
+- A Windows x64 Rust toolchain/linker for the native preview module
 - [Inno Setup 6](https://jrsoftware.org/isinfo.php) for building the installer
 
 ```powershell
+./tools/Build-RustWorker.ps1
 dotnet build -c Release
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\installer\build-installer.ps1
 ```
 
 The self-contained installer is written to `artifacts\QuickPreview-Setup.exe`.
+The installer script builds and includes the Rust module automatically; use
+`-SkipRust` for a managed fallback build. The native module handles images,
+documents, spreadsheets, archives, source/technical data and 3D preflight.
+See the [backend boundaries and measurements](docs/RUST_BACKEND.md) and
+[native build/protocol documentation](native/image-worker-rust/README.md).
 
 ## Notes
 

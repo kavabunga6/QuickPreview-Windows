@@ -1,0 +1,165 @@
+{
+  "Label": "rust-a-2cb01eacc6494ffa83a0c4afe169b7b0",
+  "TimestampUtc": "2026-12-08T23:35:04.9740256Z",
+  "Units": "milliseconds; first request and median of subsequent requests in this harness, not a cold OS-cache measurement",
+  "AssemblySha256": "E0AC3F1F2DC83123BE2554C5D5472F72E700A934D34176A459261E98405561B7",
+  "Iterations": 3,
+  "Checks": 61,
+  "CacheMode": "UI: cleared before every request; Decode: always cache miss",
+  "Measurements": [
+    {
+      "Fixture": "Screenshot-like-302x380",
+      "Width": 302,
+      "Height": 380,
+      "Bytes": 9236,
+      "WindowConstructorMs": 127.4898,
+      "Metadata": {
+        "FirstMs": 4.7684,
+        "RepeatedP50Ms": 0.12869999999999998,
+        "SamplesMs": [
+          4.7684,
+          0.1546,
+          0.1028
+        ]
+      },
+      "Decode": {
+        "FirstMs": 137.786,
+        "RepeatedP50Ms": 129.12545,
+        "SamplesMs": [
+          137.786,
+          130.2811,
+          127.9698
+        ]
+      },
+      "FirstVisibleFrame": {
+        "FirstMs": 277.1872,
+        "RepeatedP50Ms": 42.762249999999995,
+        "SamplesMs": [
+          277.1872,
+          43.668,
+          41.8565
+        ]
+      }
+    },
+    {
+      "Fixture": "Screenshot-like-1920x1080",
+      "Width": 1920,
+      "Height": 1080,
+      "Bytes": 53355,
+      "WindowConstructorMs": 5.3121,
+      "Metadata": {
+        "FirstMs": 0.3816,
+        "RepeatedP50Ms": 0.1409,
+        "SamplesMs": [
+          0.3816,
+          0.1451,
+          0.1367
+        ]
+      },
+      "Decode": {
+        "FirstMs": 145.7622,
+        "RepeatedP50Ms": 139.72535,
+        "SamplesMs": [
+          145.7622,
+          138.2925,
+          141.1582
+        ]
+      },
+      "FirstVisibleFrame": {
+        "FirstMs": 61.9873,
+        "RepeatedP50Ms": 59.58284999999999,
+        "SamplesMs": [
+          61.9873,
+          59.5973,
+          59.5684
+        ]
+      }
+    },
+    {
+      "Fixture": "Detailed-alpha-1920x1080",
+      "Width": 1920,
+      "Height": 1080,
+      "Bytes": 2706311,
+      "WindowConstructorMs": 5.1958,
+      "Metadata": {
+        "FirstMs": 0.1953,
+        "RepeatedP50Ms": 0.10200000000000001,
+        "SamplesMs": [
+          0.1953,
+          0.0993,
+          0.1047
+        ]
+      },
+      "Decode": {
+        "FirstMs": 150.8885,
+        "RepeatedP50Ms": 150.08435,
+        "SamplesMs": [
+          150.8885,
+          151.9999,
+          148.1688
+        ]
+      },
+      "FirstVisibleFrame": {
+        "FirstMs": 78.8407,
+        "RepeatedP50Ms": 68.13755,
+        "SamplesMs": [
+          78.8407,
+          64.8371,
+          71.438
+        ]
+      }
+    },
+    {
+      "Fixture": "Gradient-alpha-4000x3000",
+      "Width": 4000,
+      "Height": 3000,
+      "Bytes": 398612,
+      "WindowConstructorMs": 5.1862,
+      "Metadata": {
+        "FirstMs": 0.2199,
+        "RepeatedP50Ms": 0.09820000000000001,
+        "SamplesMs": [
+          0.2199,
+          0.1008,
+          0.0956
+        ]
+      },
+      "Decode": {
+        "FirstMs": 278.7997,
+        "RepeatedP50Ms": 289.82105,
+        "SamplesMs": [
+          278.7997,
+          278.701,
+          300.9411
+        ]
+      },
+      "FirstVisibleFrame": {
+        "FirstMs": 187.6479,
+        "RepeatedP50Ms": 185.4598,
+        "SamplesMs": [
+          187.6479,
+          183.786,
+          187.1336
+        ]
+      }
+    }
+  ],
+  "CacheMeasurements": [
+    {
+      "Fixture": "Detailed-alpha-1920x1080",
+      "Bytes": 2706311,
+      "CachedLoadMs": {
+        "FirstMs": 0.1486,
+        "RepeatedP50Ms": 0.12755,
+        "SamplesMs": [
+          0.1486,
+          0.1425,
+          0.1126
+        ]
+      },
+      "DecoderGateHeldDuringSamples": true,
+      "Capacity": "two images, 128 MiB production budget"
+    }
+  ],
+  "Errors": []
+}

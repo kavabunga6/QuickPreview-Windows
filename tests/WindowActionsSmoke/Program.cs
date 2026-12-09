@@ -94,23 +94,18 @@ internal static class Program
             "Opening Settings again restores an existing minimized settings window.");
         settings.Close();
 
-        var animatedChrome = new[]
+        var chrome = new[]
         {
             Control<FrameworkElement>("HeaderChrome"),
             Control<FrameworkElement>("BottomToolbar")
         };
-        typeof(MainWindow).GetMethod("AnimatePreviewEntrance", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)!
-            .Invoke(_window, null);
-        if (SystemParameters.ClientAreaAnimation)
-        {
-            Check(animatedChrome.All(HasAnimationClock),
-                "The entrance animation is confined to the header and bottom toolbar.");
-        }
+        Check(chrome.All(element => !HasAnimationClock(element) && IsAnimationReset(element)),
+            "Preview chrome is opaque and stationary without entrance animation clocks.");
 
         Click(Control<Button>("ClosePreviewButton"));
         await WaitAsync(() => !window.IsVisible, "titlebar close");
         Check(!window.IsVisible, "The titlebar close button hides the reusable preview window.");
-        Check(animatedChrome.All(IsAnimationReset),
+        Check(chrome.All(IsAnimationReset),
             "Hiding the preview removes chrome animation clocks and restores base opacity and offsets.");
 
         window.ShowPreview(text, activateWindow: false);
@@ -153,8 +148,7 @@ internal static class Program
 
     private static bool IsAnimationReset(FrameworkElement element) =>
         !element.HasAnimatedProperties && Math.Abs(element.Opacity - 1) < 0.0001 &&
-        element.RenderTransform is TranslateTransform transform &&
-        !transform.HasAnimatedProperties && Math.Abs(transform.Y) < 0.0001;
+        !element.RenderTransform.HasAnimatedProperties && element.RenderTransform.Value.IsIdentity;
 
     private static T Control<T>(string name) where T : class => (T)_window!.FindName(name);
     private static void Click(Button button) => button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));

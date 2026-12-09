@@ -54,7 +54,7 @@ public partial class MainWindow : Window
     private Task? _modelInitializationTask;
     private Task<CoreWebView2Environment>? _webEnvironmentTask;
     private ModelPreviewSession? _modelSession;
-    private NativePdfPreview? _nativePdf;
+    private IPdfPreviewDocument? _nativePdf;
     private uint _pdfPageIndex;
     private CancellationTokenSource? _previewCancellation;
     private Task _navigationTail = Task.CompletedTask;
@@ -114,10 +114,14 @@ public partial class MainWindow : Window
     private async Task ShowPreviewAsync(string path, bool rebuildNavigation, bool activateWindow = true,
         bool preserveWindow = false, bool preferSource = false)
     {
+        var retainImage = preserveWindow && IsVisible && ImageView.IsVisible &&
+            PreviewImage.Source is not null && !_sourceSelected && IsOrdinaryRasterPreview(path);
         _previewCancellation?.Cancel();
         _previewCancellation?.Dispose();
         _previewCancellation = new CancellationTokenSource();
         var token = _previewCancellation.Token;
+        ClearPendingImageHeader();
+        _retainingImageDuringLoad = retainImage;
 
         _currentPath = path;
         _currentPathIsDirectory = false;
@@ -126,9 +130,11 @@ public partial class MainWindow : Window
         _activatePreparedPreview = activateWindow;
         _resetPreparedWindowSize = !preserveWindow;
         _preparedWindowSizeSet = false;
+        DebugBeginPreview(path, token);
         try
         {
-            ResetViews();
+            var coalescePreview = ShouldCoalescePreview(path, preserveWindow);
+            ResetViews(preserveImage: retainImage);
             if (IsVisible && !_presentationPending && WindowState != WindowState.Minimized)
                 _ = ShowLoadingHintWhenSlowAsync(token);
             if (_presentationPending)
@@ -150,22 +156,39 @@ public partial class MainWindow : Window
             {
                 KeepAboveOriginExplorer();
             }
-            FileNameText.Text = Path.GetFileName(path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
-            FileMetaText.Text = "Читаем свойства…";
+            if (retainImage)
+                FileMetaText.Text = $"Загружаем {Path.GetFileName(path)}…";
+            else
+            {
+                FileNameText.Text = Path.GetFileName(path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+                FileMetaText.Text = "Читаем свойства…";
+            }
             // Coalesce key repeats before starting parsers and browser navigations.
-            // The header follows selection immediately; old content stays hidden.
-            if (preserveWindow && !RenderedPreviewCache.Shared.HasCandidate(path))
+            // While another photo is prepared, keep the displayed image/title
+            // together and replace both only when the new bitmap is ready.
+            if (coalescePreview)
                 await Task.Delay(80, token);
+            DebugAfterCoalescing();
             var pathInfo = await FolderPreviewService.ReadPathInfoAsync(path, token);
             token.ThrowIfCancellationRequested();
             if (pathInfo is null) throw new IOException("Свойства файла временно недоступны. Откройте его в Проводнике.");
             if (!pathInfo.Exists) throw new FileNotFoundException("Файл больше не существует.", path);
             _currentPathIsDirectory = pathInfo.IsDirectory;
-            PopulateHeader(path, pathInfo);
+            if (retainImage && pathInfo.IsDirectory)
+            {
+                // A folder may have an image-like extension; use its ordinary
+                // folder flow rather than retaining a picture indefinitely.
+                retainImage = false;
+                ClearPendingImageHeader();
+                ResetViews();
+            }
+            if (retainImage) PreparePendingImageHeader(path, pathInfo);
+            else PopulateHeader(path, pathInfo);
             if (rebuildNavigation && !ExplorerSelectionService.HasOriginWindow)
                 await BuildNavigationAsync(path, token);
             await ConfigureRepresentationsAsync(path, token);
             token.ThrowIfCancellationRequested();
+            DebugAfterMetadata();
             if (preferSource && _hasSourcePreview) PreviewTabs.SelectedIndex = 1;
             if (WindowState == WindowState.Minimized)
             {
@@ -176,6 +199,7 @@ public partial class MainWindow : Window
             }
             await LoadPreviewAsync(path, pathInfo, token);
             token.ThrowIfCancellationRequested();
+            DebugCompletePreview();
             KeepAboveOriginExplorer();
         }
         catch (Exception exception)
@@ -186,6 +210,7 @@ public partial class MainWindow : Window
             if (exception is not OperationCanceledException)
             {
                 ShowError($"Не удалось открыть предпросмотр.\n{exception.Message}");
+                DebugCompletePreview(failed: true);
                 KeepAboveOriginExplorer();
             }
         }
@@ -210,6 +235,10 @@ public partial class MainWindow : Window
 
     private void HidePreviewCore(bool restoreFocus)
     {
+        DebugCancelPreview();
+        ClearPendingImageHeader();
+        _lastRasterNavigationAt = null;
+        ResetImageSizingSession();
         var restoreExplorerFocus = restoreFocus && IsVisible && ExplorerSelectionService.HasOriginWindow;
         _presentationPending = false;
         LoadingView.Opacity = 0;
@@ -327,6 +356,8 @@ public partial class MainWindow : Window
             await LoadFolderPreviewAsync(path, token);
             return;
         }
+
+        if (await TryLoadRustPreviewAsync(path, token)) return;
 
         var extension = Path.GetExtension(path);
         if (string.Equals(extension, ".pdf", StringComparison.OrdinalIgnoreCase))
@@ -591,7 +622,8 @@ public partial class MainWindow : Window
         {
             token.ThrowIfCancellationRequested();
             PdfWebView.CoreWebView2?.Stop();
-            var document = await NativePdfPreview.OpenAsync(path, token);
+            IPdfPreviewDocument document = await RustPdfPreview.TryOpenAsync(path, token) ??
+                (IPdfPreviewDocument)await NativePdfPreview.OpenAsync(path, token);
             token.ThrowIfCancellationRequested();
             _nativePdf = document;
             _pdfPageIndex = 0;
@@ -661,13 +693,15 @@ public partial class MainWindow : Window
         ConfigureBrowserResources(ModelWebView.CoreWebView2);
     }
 
-    private async Task LoadModelAsync(string path, CancellationToken token)
+    private async Task LoadModelAsync(string path, CancellationToken token, Dictionary<string, string>? preparedFiles = null)
     {
         _modelLoading = true;
         ModelPreviewSession? session = null;
         try
         {
-            session = await ModelPreviewService.CreateSessionAsync(path, token);
+            session = preparedFiles is null
+                ? await ModelPreviewService.CreateSessionAsync(path, token)
+                : new ModelPreviewSession(preparedFiles, token);
             PrepareHiddenBrowserView(ModelView);
             _modelInitializationTask ??= InitializeModelWebViewAsync();
             await _modelInitializationTask.WaitAsync(token);
@@ -721,10 +755,21 @@ public partial class MainWindow : Window
 
     private void ShowBitmap(BitmapSource image, string summary)
     {
-        PreviewImage.Source = image;
+        EndImagePan();
+        ImageScrollViewer.ScrollToHorizontalOffset(0);
+        ImageScrollViewer.ScrollToVerticalOffset(0);
         FitWindowToImage(image);
+        // Native window resizing can re-enter WPF rendering. Keep the old
+        // bitmap/header paired until the new geometry is ready for its swap.
+        PreviewImage.Source = image;
+        CommitPendingImageHeader();
         ShowOnly(ImageView);
         FileMetaText.Text += $"  •  {summary}";
+        // The new orientation/window can invalidate the old viewport. Fit
+        // before the first composition frame, rather than exposing the image
+        // at its previous/preferred zoom until a later Loaded callback.
+        ImageView.UpdateLayout();
+        FitImageToViewport();
         Dispatcher.BeginInvoke(new Action(FitImageToViewport), DispatcherPriority.Loaded);
     }
 
@@ -946,11 +991,11 @@ public partial class MainWindow : Window
         return $"{value.ToString(value >= 10 || unit == 0 ? "0" : "0.0", CultureInfo.CurrentCulture)} {units[unit]}";
     }
 
-    private void ResetViews()
+    private void ResetViews(bool preserveImage = false)
     {
         ResetBrowserLoadingState();
         ResetRepresentations();
-        ShowOnly(LoadingView);
+        ShowOnly(preserveImage ? ImageView : LoadingView);
         LoadingView.Opacity = 0;
         DisposeModelPreview();
         ReleaseSpreadsheetDocument();
@@ -958,19 +1003,22 @@ public partial class MainWindow : Window
         else PdfWebView.CoreWebView2?.Stop();
         StopMedia();
         ResetAudioArtwork();
-        PreviewImage.Source = null;
-        PreviewImage.MaxWidth = double.PositiveInfinity;
-        PreviewImage.MaxHeight = double.PositiveInfinity;
-        PreviewImage.Width = double.NaN;
-        PreviewImage.Height = double.NaN;
-        _imageNaturalWidth = 0;
-        _imageNaturalHeight = 0;
-        _imageZoom = 1;
-        _imageFitMode = true;
-        EndImagePan();
-        ImageZoomText.Text = "100%";
-        ImageScrollViewer.ScrollToHorizontalOffset(0);
-        ImageScrollViewer.ScrollToVerticalOffset(0);
+        if (!preserveImage)
+        {
+            PreviewImage.Source = null;
+            PreviewImage.MaxWidth = double.PositiveInfinity;
+            PreviewImage.MaxHeight = double.PositiveInfinity;
+            PreviewImage.Width = double.NaN;
+            PreviewImage.Height = double.NaN;
+            _imageNaturalWidth = 0;
+            _imageNaturalHeight = 0;
+            _imageZoom = 1;
+            _imageFitMode = true;
+            EndImagePan();
+            ImageZoomText.Text = "100%";
+            ImageScrollViewer.ScrollToHorizontalOffset(0);
+            ImageScrollViewer.ScrollToVerticalOffset(0);
+        }
         PreviewText.Clear();
         PreviewText.TextWrapping = TextWrapping.NoWrap;
         PreviewText.FontFamily = new FontFamily("Cascadia Mono,Consolas");
@@ -987,7 +1035,7 @@ public partial class MainWindow : Window
         InfoThumbnail.Height = 220;
         InfoTitle.Text = string.Empty;
         InfoDetails.Text = string.Empty;
-        ShowOnly(LoadingView);
+        ShowOnly(preserveImage ? ImageView : LoadingView);
     }
 
     private void ResetAudioArtwork()
@@ -1063,6 +1111,8 @@ public partial class MainWindow : Window
 
     private void ShowError(string message)
     {
+        CommitPendingImageHeader(failed: true);
+        PreviewImage.Source = null;
         ErrorText.Text = _hasSourcePreview ? message + "\n\nИсходное содержимое доступно на вкладке «Текст»." : message;
         ShowOnly(ErrorView);
     }
@@ -1098,10 +1148,8 @@ public partial class MainWindow : Window
         var contentWidth = _imageNaturalWidth * _imageZoom;
         var contentHeight = _imageNaturalHeight * _imageZoom;
 
-        ApplyImageZoom();
-        Width = Math.Max(MinWidth, Math.Min(area.Width * 0.94, contentWidth + 36));
-        Height = Math.Max(MinHeight, Math.Min(area.Height * 0.94, contentHeight + 108));
-        CenterInWorkArea(area);
+        SizeImageWindow(new System.Windows.Size(contentWidth + 36, contentHeight + 108), area, maxContentWidth, maxContentHeight);
+        FitImageForTargetWindow();
     }
 
     private void FitImageToViewport()
@@ -1109,13 +1157,7 @@ public partial class MainWindow : Window
         if (_imageNaturalWidth <= 0 || _imageNaturalHeight <= 0 || ImageView.Visibility != Visibility.Visible)
             return;
 
-        var availableWidth = Math.Max(1, ImageScrollViewer.ViewportWidth - 44);
-        var availableHeight = Math.Max(1, ImageScrollViewer.ViewportHeight - 108);
-        _imageZoom = Math.Min(1, Math.Min(availableWidth / _imageNaturalWidth, availableHeight / _imageNaturalHeight));
-        _imageFitMode = true;
-        ApplyImageZoom();
-        ImageScrollViewer.ScrollToHorizontalOffset(0);
-        ImageScrollViewer.ScrollToVerticalOffset(0);
+        FitImageForTargetWindow();
     }
 
     private void ApplyImageZoom()
@@ -1125,6 +1167,10 @@ public partial class MainWindow : Window
 
         PreviewImage.Width = Math.Max(1, _imageNaturalWidth * _imageZoom);
         PreviewImage.Height = Math.Max(1, _imageNaturalHeight * _imageZoom);
+        // Fit mode has no scrollable content. Do not retain the old image's
+        // automatic scrollbar measurements across an orientation/zoom change.
+        ImageScrollViewer.HorizontalScrollBarVisibility = _imageFitMode ? ScrollBarVisibility.Hidden : ScrollBarVisibility.Auto;
+        ImageScrollViewer.VerticalScrollBarVisibility = _imageFitMode ? ScrollBarVisibility.Hidden : ScrollBarVisibility.Auto;
         ImageZoomText.Text = $"{Math.Round(_imageZoom * 100):0}%";
         RenderOptions.SetBitmapScalingMode(PreviewImage, BitmapScalingMode.HighQuality);
     }

@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.3.13 — 2026-12-09
+
+- Add a contained Rust worker for image/SVG decoding, native PDF pages, archive metadata, Office/OpenDocument and spreadsheet parsing, text/source data and technical inspection. Keep explicit fallbacks for unsupported variants.
+- Move 3D complexity checks and bounded companion-file manifests to Rust while retaining the existing CAD/JS/WASM geometry renderer.
+- Reuse the two-image cache and add a two-page native PDF cache with source-version validation. Guard WebView cleanup when its browser has already exited.
+- Include reproducible format/rapid-selection tests, identical-PNG CPU/memory/first-frame comparisons, native build tooling and pinned dependency notices. See [measurements and migration boundaries](docs/RUST_BACKEND.md).
+- Replace photographs directly without fades, slides or a blank loading frame. Retain the previous image and its title until the latest selection is ready; canceled work cannot replace it.
+- Fit new images before their first frame, including orientation changes and previous zoom/scroll state. Keep a shared frame for large photographs, compact frames for small or very thin images, and preserve manual sizing.
+- Start isolated ordinary raster selections without the extra 80 ms repeat delay; keep coalescing for held arrows and existing resource limits. Cached unchanged images bypass decoding.
+- Keep timing overlays, timers and JSONL diagnostics exclusively in Debug builds. Release installers contain no timing panel or logger; rebuild the installer payload cleanly.
+
 ## 1.3.12 — 2026-12-08
 
 - Decode ordinary PNGs through Windows WIC inside the resource-limited worker and transfer bounded pixels directly, avoiding native engine startup, PNG recompression and a second PNG decode. Preserve transparency, palette/16-bit input, EXIF orientation and size limits.

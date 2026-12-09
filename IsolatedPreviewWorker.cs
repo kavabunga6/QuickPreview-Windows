@@ -15,6 +15,7 @@ internal sealed record PreviewWorkerResult(bool Success, string Summary, string?
 internal static class IsolatedPreviewWorker
 {
     private static readonly SemaphoreSlim Gate = new(1);
+    internal static SemaphoreSlim WorkerGate => Gate;
     public static Task<RenderedPreview> RenderAsync(string kind, string path, CancellationToken token) =>
         RenderCoreAsync(kind, path, TimeSpan.FromSeconds(20), token);
 
@@ -130,7 +131,7 @@ internal static class IsolatedPreviewWorker
         return bitmap;
     }
 
-    private sealed class PreviewJob : IDisposable
+    internal sealed class PreviewJob : IDisposable
     {
         private readonly SafeFileHandle _handle;
         public PreviewJob()

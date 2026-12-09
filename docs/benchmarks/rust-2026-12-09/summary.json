@@ -1,0 +1,260 @@
+{
+  "Worker": [
+    {
+      "Name": "csharp",
+      "FileName": "QuickPreview.exe",
+      "Bytes": 219760328,
+      "Sha256": "1bbfb530f92da0282906569076ebf65c5297d1910e36dd7484e293eb46289802",
+      "Version": "1.3.12"
+    },
+    {
+      "Name": "rust",
+      "FileName": "quickpreview-image-worker.exe",
+      "Bytes": 6052352,
+      "Sha256": "0f9f5dce71089980847776bcc335bbacd68f552714816a04b91287ad378f547c",
+      "Version": null
+    }
+  ],
+  "Environment": {
+    "OS": "Microsoft Windows 10.0.19045",
+    "Runtime": ".NET 6.0.7",
+    "Architecture": "X64",
+    "LogicalProcessors": 16,
+    "Processor": "AMD64 Family 25 Model 97 Stepping 2, AuthenticAMD",
+    "Frequency": 10000000
+  },
+  "Headless": [
+    {
+      "Fixture": "Screenshot-like-302x380",
+      "Worker": "csharp",
+      "FirstReadyMs": [
+        237.2485,
+        204.0283
+      ],
+      "WarmSamples": 16,
+      "ReadyMedianMs": 125.5188,
+      "CpuMeanMs": 127.9296875,
+      "PeakPrivateCommitMiB": 24.3046875,
+      "PeakWorkingSetMiB": 61.7421875,
+      "AllPostExitPeakAvailable": true
+    },
+    {
+      "Fixture": "Screenshot-like-302x380",
+      "Worker": "rust",
+      "FirstReadyMs": [
+        25.3157,
+        29.5175
+      ],
+      "WarmSamples": 16,
+      "ReadyMedianMs": 24.0051,
+      "CpuMeanMs": 14.6484375,
+      "PeakPrivateCommitMiB": 6.314453125,
+      "PeakWorkingSetMiB": 8.494140625,
+      "AllPostExitPeakAvailable": true
+    },
+    {
+      "Fixture": "Screenshot-like-1920x1080",
+      "Worker": "csharp",
+      "FirstReadyMs": [
+        143.4919,
+        145.0757
+      ],
+      "WarmSamples": 16,
+      "ReadyMedianMs": 140.67340000000002,
+      "CpuMeanMs": 133.7890625,
+      "PeakPrivateCommitMiB": 28.064453125,
+      "PeakWorkingSetMiB": 69.21484375,
+      "AllPostExitPeakAvailable": true
+    },
+    {
+      "Fixture": "Screenshot-like-1920x1080",
+      "Worker": "rust",
+      "FirstReadyMs": [
+        34.5805,
+        36.0705
+      ],
+      "WarmSamples": 16,
+      "ReadyMedianMs": 35.0736,
+      "CpuMeanMs": 17.578125,
+      "PeakPrivateCommitMiB": 9.62109375,
+      "PeakWorkingSetMiB": 15.94921875,
+      "AllPostExitPeakAvailable": true
+    },
+    {
+      "Fixture": "Detailed-alpha-1920x1080",
+      "Worker": "csharp",
+      "FirstReadyMs": [
+        159.0791,
+        153.9131
+      ],
+      "WarmSamples": 16,
+      "ReadyMedianMs": 148.39294999999998,
+      "CpuMeanMs": 145.5078125,
+      "PeakPrivateCommitMiB": 28.107421875,
+      "PeakWorkingSetMiB": 69.212890625,
+      "AllPostExitPeakAvailable": true
+    },
+    {
+      "Fixture": "Detailed-alpha-1920x1080",
+      "Worker": "rust",
+      "FirstReadyMs": [
+        46.9067,
+        47.6677
+      ],
+      "WarmSamples": 16,
+      "ReadyMedianMs": 44.564350000000005,
+      "CpuMeanMs": 29.296875,
+      "PeakPrivateCommitMiB": 9.615234375,
+      "PeakWorkingSetMiB": 15.94921875,
+      "AllPostExitPeakAvailable": true
+    },
+    {
+      "Fixture": "Gradient-alpha-4000x3000",
+      "Worker": "csharp",
+      "FirstReadyMs": [
+        334.0269,
+        270.3587
+      ],
+      "WarmSamples": 16,
+      "ReadyMedianMs": 276.07915,
+      "CpuMeanMs": 182.6171875,
+      "PeakPrivateCommitMiB": 66.197265625,
+      "PeakWorkingSetMiB": 107.16796875,
+      "AllPostExitPeakAvailable": true
+    },
+    {
+      "Fixture": "Gradient-alpha-4000x3000",
+      "Worker": "rust",
+      "FirstReadyMs": [
+        218.2927,
+        168.8785
+      ],
+      "WarmSamples": 16,
+      "ReadyMedianMs": 171.12965,
+      "CpuMeanMs": 71.2890625,
+      "PeakPrivateCommitMiB": 47.66796875,
+      "PeakWorkingSetMiB": 53.826171875,
+      "AllPostExitPeakAvailable": true
+    }
+  ],
+  "Ui": [
+    {
+      "Variant": "csharp-a",
+      "Fixture": "Screenshot-like-302x380",
+      "FirstVisibleMs": 1009.5722,
+      "RepeatedMedianMs": 147.609
+    },
+    {
+      "Variant": "csharp-a",
+      "Fixture": "Screenshot-like-1920x1080",
+      "FirstVisibleMs": 164.2113,
+      "RepeatedMedianMs": 156.40005000000002
+    },
+    {
+      "Variant": "csharp-a",
+      "Fixture": "Detailed-alpha-1920x1080",
+      "FirstVisibleMs": 191.3117,
+      "RepeatedMedianMs": 167.1936
+    },
+    {
+      "Variant": "csharp-a",
+      "Fixture": "Gradient-alpha-4000x3000",
+      "FirstVisibleMs": 304.7056,
+      "RepeatedMedianMs": 302.76215
+    },
+    {
+      "Variant": "rust-a",
+      "Fixture": "Screenshot-like-302x380",
+      "FirstVisibleMs": 277.1872,
+      "RepeatedMedianMs": 42.762249999999995
+    },
+    {
+      "Variant": "rust-a",
+      "Fixture": "Screenshot-like-1920x1080",
+      "FirstVisibleMs": 61.9873,
+      "RepeatedMedianMs": 59.58284999999999
+    },
+    {
+      "Variant": "rust-a",
+      "Fixture": "Detailed-alpha-1920x1080",
+      "FirstVisibleMs": 78.8407,
+      "RepeatedMedianMs": 68.13755
+    },
+    {
+      "Variant": "rust-a",
+      "Fixture": "Gradient-alpha-4000x3000",
+      "FirstVisibleMs": 187.6479,
+      "RepeatedMedianMs": 185.4598
+    },
+    {
+      "Variant": "rust-b",
+      "Fixture": "Screenshot-like-302x380",
+      "FirstVisibleMs": 288.3461,
+      "RepeatedMedianMs": 40.3281
+    },
+    {
+      "Variant": "rust-b",
+      "Fixture": "Screenshot-like-1920x1080",
+      "FirstVisibleMs": 63.2036,
+      "RepeatedMedianMs": 58.1346
+    },
+    {
+      "Variant": "rust-b",
+      "Fixture": "Detailed-alpha-1920x1080",
+      "FirstVisibleMs": 76.7065,
+      "RepeatedMedianMs": 63.8888
+    },
+    {
+      "Variant": "rust-b",
+      "Fixture": "Gradient-alpha-4000x3000",
+      "FirstVisibleMs": 191.75,
+      "RepeatedMedianMs": 183.93
+    },
+    {
+      "Variant": "csharp-b",
+      "Fixture": "Screenshot-like-302x380",
+      "FirstVisibleMs": 379.9825,
+      "RepeatedMedianMs": 146.368
+    },
+    {
+      "Variant": "csharp-b",
+      "Fixture": "Screenshot-like-1920x1080",
+      "FirstVisibleMs": 168.4948,
+      "RepeatedMedianMs": 158.0329
+    },
+    {
+      "Variant": "csharp-b",
+      "Fixture": "Detailed-alpha-1920x1080",
+      "FirstVisibleMs": 181.7386,
+      "RepeatedMedianMs": 167.69425
+    },
+    {
+      "Variant": "csharp-b",
+      "Fixture": "Gradient-alpha-4000x3000",
+      "FirstVisibleMs": 295.5826,
+      "RepeatedMedianMs": 293.69915000000003
+    }
+  ],
+  "Fixtures": [
+    {
+      "Name": "Detailed-alpha-1920x1080.png",
+      "Bytes": 2706311,
+      "Sha256": "C365B3DBC6EF6E321206280A164276F01362F1D67496E9825A9847D6496A1E84"
+    },
+    {
+      "Name": "Gradient-alpha-4000x3000.png",
+      "Bytes": 398612,
+      "Sha256": "927BB7792C070A80F43E7C431C266CD364A6DBB99934874B3F8B74007864F6AF"
+    },
+    {
+      "Name": "Screenshot-like-1920x1080.png",
+      "Bytes": 53355,
+      "Sha256": "3F50F3E49156CCB59E974E408D0AB8DABE9DF8846582300424795FD0F893E556"
+    },
+    {
+      "Name": "Screenshot-like-302x380.png",
+      "Bytes": 9236,
+      "Sha256": "FCD52A0D19ABF9A6456BEAAB96E3275062881551A706557BDA6882E41249C6C3"
+    }
+  ]
+}

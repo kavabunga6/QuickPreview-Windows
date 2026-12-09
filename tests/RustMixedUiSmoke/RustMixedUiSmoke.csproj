@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType><StartupObject>MixedProgram</StartupObject>
+    <TargetFramework>net6.0-windows10.0.17763.0</TargetFramework>
+    <UseWPF>true</UseWPF><PlatformTarget>x64</PlatformTarget><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../QuickPreview.csproj" />
+    <Compile Include="../RapidSelectionSmoke/Program.cs" Link="RapidAssertions.cs" />
+    <Compile Include="../RapidSelectionSmoke/Fixtures.cs" Link="Fixtures.cs" />
+    <Compile Include="../RapidSelectionSmoke/NativeExplorerFixture.cs" Link="UnusedExplorerFixture.cs" />
+    <Content Include="../Fixtures/preview.pdf" Link="seed/preview.pdf" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../DualPreviewSmoke/fixtures/Деталь С ПРОБЕЛАМИ.STEP" Link="seed/cube.step" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

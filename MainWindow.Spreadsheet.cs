@@ -16,13 +16,13 @@ public partial class MainWindow
         ConfigureBrowserResources(SpreadsheetWebView.CoreWebView2);
     }
 
-    private async Task LoadSpreadsheetAsync(string path, CancellationToken token)
+    private async Task LoadSpreadsheetAsync(string path, CancellationToken token, SpreadsheetWorkbook? preparedWorkbook = null)
     {
         _spreadsheetLoading = true;
         SpreadsheetPreviewSession? session = null;
         try
         {
-            var workbook = await SpreadsheetPreviewService.LoadAsync(path, token);
+            var workbook = preparedWorkbook ?? await SpreadsheetPreviewService.LoadAsync(path, token);
             token.ThrowIfCancellationRequested();
             PrepareHiddenBrowserView(SpreadsheetView);
             _spreadsheetInitializationTask ??= InitializeSpreadsheetWebViewAsync();

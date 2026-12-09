@@ -61,7 +61,9 @@ public partial class MainWindow
         SourceStatusText.Text = "Загружаем исходный текст…";
         try
         {
-            var source = await SourcePreviewService.LoadAsync(path, token);
+            var native = await RustPreviewBackend.TryTextAsync("source", path, token);
+            var source = native is null ? await SourcePreviewService.LoadAsync(path, token) :
+                new SourcePreviewResult(native.Text, native.Summary, native.IsTruncated);
             token.ThrowIfCancellationRequested();
             if (generation != _representationGeneration) return;
             SourcePreviewText.Text = source.Text;

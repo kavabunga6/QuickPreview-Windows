@@ -7,7 +7,13 @@ using Windows.Storage.Streams;
 namespace QuickPreview;
 
 // Windows' PDF renderer also works when Edge/WebView2 is unavailable.
-internal sealed class NativePdfPreview
+internal interface IPdfPreviewDocument
+{
+    uint PageCount { get; }
+    Task<BitmapSource> RenderAsync(uint pageIndex, CancellationToken cancellationToken);
+}
+
+internal sealed class NativePdfPreview : IPdfPreviewDocument
 {
     private readonly PdfDocument _document;
     public uint PageCount => _document.PageCount;

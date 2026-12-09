@@ -9,12 +9,13 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>QuickPreview</AssemblyName>
     <RootNamespace>QuickPreview</RootNamespace>
-    <Version>1.3.12</Version>
+    <Version>1.3.13</Version>
     <PlatformTarget>x64</PlatformTarget>
     <Authors>QuickPreview</Authors>
     <Product>QuickPreview</Product>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>assets\quickpreview.ico</ApplicationIcon>
+    <RustWorkerPath Condition="'$(RustWorkerPath)' == ''">$(MSBuildProjectDirectory)\native\image-worker-rust\target\release\quickpreview-image-worker.exe</RustWorkerPath>
   </PropertyGroup>
   <ItemGroup>
     <Resource Include="assets\quickpreview.ico" />
@@ -50,6 +51,9 @@
     <Content Include="assets\licenses\**\*" CopyToOutputDirectory="PreserveNewest"
              CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
     <Content Include="THIRD-PARTY-NOTICES.md;SUPPORTED_FORMATS.md" CopyToOutputDirectory="PreserveNewest"
+             CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+    <Content Include="$(RustWorkerPath)" Condition="Exists('$(RustWorkerPath)')"
+             Link="QuickPreview.ImageWorker.exe" CopyToOutputDirectory="PreserveNewest"
              CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
   </ItemGroup>
   <!-- The single-file SDK can merge the package's duplicate native asset even

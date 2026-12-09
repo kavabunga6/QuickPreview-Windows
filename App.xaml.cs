@@ -36,6 +36,9 @@ public partial class App : System.Windows.Application
     private IntPtr _requestedOpenForeground;
     private IntPtr _requestedOpenTab;
     private bool _shuttingDown;
+#if DEBUG
+    private long? _debugSelectionEventAt;
+#endif
 
     private void App_OnStartup(object sender, StartupEventArgs e)
     {
@@ -52,8 +55,10 @@ public partial class App : System.Windows.Application
 
         try
         {
+#if !DEBUG
             if (string.IsNullOrWhiteSpace(testMutex))
                 StartupService.NormalizeEnabledExecutablePath();
+#endif
         }
         catch
         {
@@ -232,6 +237,9 @@ public partial class App : System.Windows.Application
 
     private void PreviewVisibilityChanged(object sender, DependencyPropertyChangedEventArgs e)
     {
+#if DEBUG
+        _debugSelectionEventAt = null;
+#endif
         _visibilityEpoch++;
         _originWasForeground = false;
         _lastObservedSelection = null;
@@ -298,7 +306,14 @@ public partial class App : System.Windows.Application
                 (_selectionClock.ElapsedMilliseconds - _lastSelectionChangeAt < 600 ? 120 : 360);
             if (string.IsNullOrWhiteSpace(selectedPath)) return;
             if (CanApplySelection(foreground, generation, visibility))
+            {
+#if DEBUG
+                if (_debugSelectionEventAt is { } timestamp)
+                    _previewWindow!.DebugNoteExplorerSelection(selectedPath, timestamp);
+                _debugSelectionEventAt = null;
+#endif
                 _previewWindow!.UpdatePreviewFromExplorer(selectedPath);
+            }
         }
         catch (Exception exception)
         {
@@ -320,6 +335,14 @@ public partial class App : System.Windows.Application
             if (_shuttingDown || _previewWindow is not { IsVisible: true } ||
                 !ExplorerSelectionService.IsOriginForeground ||
                 !ExplorerSelectionService.IsOriginWindow(GetAncestor(window, 2))) return;
+#if DEBUG
+            // WinEvent time is Windows uptime in milliseconds. Retain the
+            // event's original time, including time queued behind UI work.
+            var age = unchecked((uint)Environment.TickCount - eventTime);
+            _debugSelectionEventAt = age <= 10_000
+                ? Stopwatch.GetTimestamp() - (long)(age * (double)Stopwatch.Frequency / 1000)
+                : Stopwatch.GetTimestamp();
+#endif
             _lastSelectionChangeAt = _selectionClock.ElapsedMilliseconds;
             _selectionEventPending = true;
             _nextSelectionReadAt = Math.Max(_lastSelectionChangeAt, _lastSelectionReadAt + 120);
@@ -392,7 +415,11 @@ public partial class App : System.Windows.Application
         _trayIcon = new System.Windows.Forms.NotifyIcon
         {
             Icon = _applicationIcon ?? System.Drawing.SystemIcons.Application,
+#if DEBUG
+            Text = "QuickPreview DEBUG — тайминги превью",
+#else
             Text = "QuickPreview — Space для предпросмотра",
+#endif
             Visible = true,
             ContextMenuStrip = menu
         };

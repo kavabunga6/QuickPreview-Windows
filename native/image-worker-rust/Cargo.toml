@@ -1,0 +1,49 @@
+[package]
+name = "quickpreview-image-worker"
+version = "0.2.0"
+edition = "2021"
+publish = false
+license = "MIT"
+description = "Contained native preview worker for QuickPreview"
+
+[dependencies]
+windows = { version = "=0.58.0", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Imaging",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_WinRT",
+    "Win32_System_EventLog",
+    "Win32_System_LibraryLoader",
+    "Win32_Security_Cryptography",
+    "Data_Pdf",
+    "Storage",
+    "Storage_Streams",
+    "Foundation",
+    "Graphics_Imaging",
+] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+image = { version = "=0.25.8", default-features = false, features = ["bmp", "dds", "exr", "gif", "hdr", "ico", "jpeg", "png", "pnm", "qoi", "tga", "tiff", "webp"] }
+zip = { version = "=2.4.2", default-features = false, features = ["deflate"] }
+resvg = { version = "=0.45.1", default-features = false, features = ["text", "system-fonts", "raster-images"] }
+quick-xml = "0.38"
+roxmltree = "0.20"
+tar = "0.4"
+flate2 = "1"
+calamine = "0.26"
+encoding_rs = "0.8"
+mailparse = "0.15"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+goblin = "0.10.3"
+bzip2-rs = "0.1.2"
+ruzstd = "0.8.1"
+lzma-rust2 = { version = "0.25", default-features = false, features = ["std", "xz"] }
+sevenz-rust = { version = "0.6.1", default-features = false }
+cfb = "0.10"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

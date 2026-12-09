@@ -31,3 +31,10 @@ commit linked above; the complete MIT license is included as
 Framework and other transitive NuGet component notices remain available in the
 corresponding package distributions. Test-only fixtures carry their own
 provenance and licenses in each test project's README and fixture directory.
+
+The Rust preview worker uses the crate versions pinned in
+`native/image-worker-rust/Cargo.lock`. Full crate license texts, copyright notices,
+versions and source links are bundled in `assets/licenses/RustWorker-NOTICES.txt`.
+These are unmodified third-party libraries; the worker's Windows bindings call
+the installed WIC, PDF, cryptography and event-log services. The existing browser
+and CAD engines retain the licenses and source references listed above.
