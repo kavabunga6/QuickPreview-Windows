@@ -169,15 +169,18 @@ internal static class Program
             await Task.Delay(450);
             await Open(files.Length - 1, "same");
         }
-        static double Median(List<long> list)
+        static string Summary(List<long> samples, string medianLabel, string maxLabel)
         {
-            list.Sort();
-            return (list[(list.Count - 1) / 2] + list[list.Count / 2]) / 2d;
+            samples.Sort();
+            var middle = samples.Count / 2;
+            var median = (samples[(samples.Count - 1) / 2] + samples[middle]) / 2d;
+            return $"{medianLabel}={median} {maxLabel}={samples[^1]}";
         }
         foreach (var (mode, list) in times)
         {
-            var rendered = paint ? $" frameMedian={Median(frames[mode])} frameMax={frames[mode].Last()}" : "";
-            Console.WriteLine($"{mode} median={Median(list)} max={list.Last()}{rendered}");
+            var timing = Summary(list, "median", "max");
+            if (paint) timing += " " + Summary(frames[mode], "frameMedian", "frameMax");
+            Console.WriteLine($"{mode} {timing}");
         }
     }
 
@@ -371,6 +374,11 @@ internal static class Program
 
     private static async Task RunAsync()
     {
+#if !DEBUG
+        Check(typeof(App).Assembly.GetType("QuickPreview.PreviewDebugLog") is null &&
+            typeof(MainWindow).GetNestedType("DebugPreviewTiming", Flags) is null &&
+            window.FindName("DebugTimingBadge") is null, "Release excludes debug logging and timing UI");
+#endif
         var fixtures = Path.Combine(Output, Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(fixtures);
         var first = Path.Combine(fixtures, "a.png");
@@ -699,7 +707,7 @@ internal static class Program
             "Workbook loads in the third hidden WebView: " + View() + " " + Element<TextBlock>("ErrorText").Text);
 
         var zip = Path.Combine(fixtures, "test.zip");
-        var stl = Path.Combine(fixtures, "off-center-tetrahedron.STL");
+        var stl = StlOrientation.StlPath(fixtures);
         foreach (var (a, b, target, panel) in new[]
         {
             (model, pdf, zip, "ArchiveView"), (zip, model, pdf, "PdfView"), (pdf, zip, model, "ModelView"),

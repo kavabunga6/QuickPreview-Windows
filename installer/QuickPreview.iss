@@ -1,5 +1,5 @@
 #define MyAppName "QuickPreview"
-#define MyAppVersion "1.3.13"
+#define MyAppVersion "1.3.14"
 #define MyAppPublisher "QuickPreview"
 #define MyAppExeName "QuickPreview.exe"
 

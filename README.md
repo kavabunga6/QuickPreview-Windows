@@ -108,6 +108,7 @@ The [screenshot generator](tests/GithubScreenshots/README.md) uses synthetic fil
 - During photo navigation, the previous image and title stay together until the next preview is ready. Both update without a transition animation. Compact windows for small photos and panoramas return to a reading size for documents.
 - After two matching navigation steps, QuickPreview may prepare one nearby JPEG of up to 8 MiB on a local fixed drive. Prediction uses recent selections without querying Explorer for the next file. Selecting another item cancels unused work.
 - QuickPreview checks file metadata before reusing a result. The in-memory cache holds up to three rendered images or drawings within 128 MiB and up to eight parsed results within a separate 16 MiB. These limits exclude active views and WebView2.
+- The 3D viewer processes model data in batches while the window is still hidden. The first model can take longer to open while WebView2 starts.
 - Hiding the preview keeps up to two rendered results. After 30 seconds without reopening, QuickPreview clears both caches and releases the browser controls. Memory pressure can clear the caches earlier.
 - Ordinary raster previews accept up to 64 megapixels and display up to 16 megapixels. The viewer indicates reduced resolution. Resource limits on worker processes do not provide a security sandbox.
 

@@ -6,12 +6,15 @@ using Microsoft.Web.WebView2.Core;
 
 internal static class StlOrientation
 {
+    private const string Prefix = "off-center-tetrahedron.";
+    internal static string StlPath(string fixtures) => Path.Combine(fixtures, Prefix + "STL");
+
     internal static async Task CheckAsync(string fixtures, CoreWebView2 browser, Func<string, Task> prepare,
         Func<Task> refresh, Action<bool, string> check)
     {
         // An asymmetric off-center model and a generated STEP cube cover both OV coordinate
         // conventions. Leave STL open for the manual orbit and F5 checks.
-        var prefix = Path.Combine(fixtures, "off-center-tetrahedron.");
+        var prefix = Path.Combine(fixtures, Prefix);
         WriteFixtures(prefix);
         foreach (var format in new[] { "obj", "off", "ply", "amf", "3mf", "step", "stp", "STL" })
         {

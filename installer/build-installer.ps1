@@ -7,6 +7,12 @@ $projectDirectory = Split-Path -Parent $PSScriptRoot
 $payloadDirectory = Join-Path $PSScriptRoot 'payload'
 $artifactsDirectory = Join-Path $projectDirectory 'artifacts'
 $innoScript = Join-Path $PSScriptRoot 'QuickPreview.iss'
+$projectFile = Join-Path $projectDirectory 'QuickPreview.csproj'
+$version = ([xml](Get-Content -LiteralPath $projectFile -Raw)).Project.PropertyGroup.Version
+if ((Get-Content -LiteralPath $innoScript) -notcontains ('#define MyAppVersion "' + $version + '"')) {
+    throw "Installer version must match QuickPreview.csproj ($version)."
+}
+
 $innoCompilerCandidates = @(
     (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe'),
     (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'),
@@ -45,7 +51,7 @@ $rustProperty = if ($SkipRust) { '-p:RustWorkerPath=disabled' } else {
 
 # Each preview starts a disposable decoder. Avoid decompressing the managed
 # bundle on every request; Inno Setup still compresses the download below.
-dotnet publish (Join-Path $projectDirectory 'QuickPreview.csproj') `
+dotnet publish $projectFile `
     -c Release `
     -r win-x64 `
     --self-contained true `
@@ -60,6 +66,10 @@ if ($LASTEXITCODE -ne 0) {
     throw "dotnet publish failed with exit code $LASTEXITCODE."
 }
 
+$application = Get-Item -LiteralPath (Join-Path $payloadDirectory 'QuickPreview.exe')
+if (($application.VersionInfo.ProductVersion -split '\+')[0] -ne $version) {
+    throw "Published application version does not match $version."
+}
 $loaderPath = Join-Path $payloadDirectory 'WebView2Loader.dll'
 if (-not (Test-Path -LiteralPath $loaderPath)) {
     throw 'Publish payload is missing WebView2Loader.dll; PDF preview would fail after installation.'

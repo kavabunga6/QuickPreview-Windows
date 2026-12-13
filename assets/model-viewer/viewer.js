@@ -352,12 +352,20 @@
         if (sphere) fittedSphere = sphere;
         return sphere;
       };
-      // Intercept the successful import BEFORE OV expands it into Three.js
-      // geometry/material arrays. The pinned vendor bundle remains unmodified.
+      // Preserve the bundled OV import stages, replacing its hidden-window
+      // timer between file loading and parsing with a queued task.
       const importer = viewer.modelLoader.GetImporter();
-      // Keep OV's import stages and callbacks; its default ImportFiles
-      // inserts another timer between loading the files and parsing them.
       importer.ImportFiles = (files, settings, callbacks) => {
+        const onImportSuccess = result => {
+          if (disposed) return;
+          // Enforce limits before OV expands the model into Three.js geometry.
+          if (!withinBudget(result.model)) { fail('complexity'); return; }
+          importedUpVector = result.upVector;
+          callbacks.onImportSuccess(result);
+        };
+        const parse = () => {
+          if (!disposed) importer.ImportLoadedFiles(settings, { ...callbacks, onImportSuccess });
+        };
         callbacks.onLoadStart();
         importer.LoadFiles(files, {
           onFileListProgress: callbacks.onFileListProgress,
@@ -365,18 +373,7 @@
           onReady: () => {
             if (disposed) return;
             callbacks.onImportStart();
-            enqueue(() => importer.DecompressArchives(importer.fileList, () => {
-              if (disposed) return;
-              importer.ImportLoadedFiles(settings, {
-                ...callbacks,
-                onImportSuccess: result => {
-                  if (disposed) return;
-                  if (!withinBudget(result.model)) { fail('complexity'); return; }
-                  importedUpVector = result.upVector;
-                  callbacks.onImportSuccess(result);
-                }
-              });
-            }));
+            enqueue(() => importer.DecompressArchives(importer.fileList, parse));
           }
         });
       };
