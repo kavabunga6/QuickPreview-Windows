@@ -49,6 +49,10 @@ internal static class Program
         else if (folder < 0) Environment.SetEnvironmentVariable("QUICKPREVIEW_DEBUG_LOGS", "1");
 #endif
         using var resources = measure ? new JpegResources() : null;
+        // Isolate only the profile. Creating the WebView2 environment here would
+        // bypass QuickPreview's loader setup on first use and after idle.
+        Environment.SetEnvironmentVariable("WEBVIEW2_USER_DATA_FOLDER",
+            Path.Combine(Output, models >= 0 ? "TimingProfile" : "BrowserProfile"));
         var app = new App();
         app.InitializeComponent();
         var startup = typeof(App).GetMethod("App_OnStartup", Flags)!;
@@ -101,8 +105,6 @@ internal static class Program
                 (file.Attributes & (FileAttributes.Offline | FileAttributes.ReparsePoint)) == 0)
             .OrderByDescending(file => file.Length).Take(6).ToArray();
         Check(files.Length >= 3, "Need three local STL inputs");
-        Microsoft.Web.WebView2.Core.CoreWebView2Environment.SetLoaderDllFolderPath(AppContext.BaseDirectory);
-        var profile = Path.Combine(Output, "TimingProfile");
         var clock = new Stopwatch();
         var times = new Dictionary<string, List<long>>();
         var frames = new Dictionary<string, List<long>>();
@@ -111,9 +113,6 @@ internal static class Program
         {
             var path = files[index].FullName;
             clock.Restart();
-            if (Field("_webEnvironmentTask").GetValue(window) is null)
-                Field("_webEnvironmentTask").SetValue(window,
-                    Microsoft.Web.WebView2.Core.CoreWebView2Environment.CreateAsync(userDataFolder: profile));
             await Prepare(path);
             var elapsed = clock.ElapsedMilliseconds;
             Check(!window.IsVisible && View() == "ModelView" && Displayed() == path,
@@ -634,10 +633,6 @@ internal static class Program
 
     private static async Task CheckHiddenBrowserAsync(string fixtures)
     {
-        Microsoft.Web.WebView2.Core.CoreWebView2Environment.SetLoaderDllFolderPath(AppContext.BaseDirectory);
-        void UseTestProfile() => Field("_webEnvironmentTask").SetValue(window,
-            Microsoft.Web.WebView2.Core.CoreWebView2Environment.CreateAsync(userDataFolder: Path.Combine(Output, "BrowserProfile")));
-        UseTestProfile();
         var pdf = Path.Combine(AppContext.BaseDirectory, "preview.pdf");
         await Prepare(pdf);
         Check(View() == "PdfView", "WebView PDF opens after simulated failure: " + View() + " " + Element<TextBlock>("ErrorText").Text);
@@ -648,6 +643,8 @@ internal static class Program
         var browser = Element<Microsoft.Web.WebView2.Wpf.WebView2CompositionControl>("ModelWebView");
         Check((bool)Invoke("BrowserWorkNeeded", browser)!, "Hidden model stays awake while awaiting Explorer confirmation");
         Check(browser.CoreWebView2.Profile.IsInPrivateModeEnabled, "3D preview uses an ephemeral profile");
+        Check(string.Equals(Path.TrimEndingDirectorySeparator(browser.CoreWebView2.Environment.UserDataFolder),
+            Path.Combine(Output, "BrowserProfile"), StringComparison.OrdinalIgnoreCase), "Isolated WebView2 profile");
         var orientation = typeof(MainWindow).Assembly.GetType("QuickPreview.ModelPreviewService")!
             .GetMethod("UsesExplorer3DOrientation", Flags)!;
         bool UsesProvider(string path) => (bool)orientation.Invoke(null, new object[] { path })!;
@@ -746,13 +743,16 @@ internal static class Program
             Field("_spreadsheetInitializationTask").GetValue(window) is null, "Idle releases all three WebView controllers");
         foreach (var name in new[] { "ModelWebView", "PdfWebView", "SpreadsheetWebView" })
             Check(Element<FrameworkElement>(name).Parent is null, name + " stays detached until needed");
-        UseTestProfile();
-        await Prepare(model);
-        Check(View() == "ModelView" && Displayed() == model, "3D preview restarts after idle release");
-        await Prepare(book);
-        Check(View() == "SpreadsheetView" && Displayed() == book, "Spreadsheet restarts after idle release");
-        await Prepare(pdf);
-        Check(View() == "PdfView" && Displayed() == pdf, "PDF restarts after idle release");
+        foreach (var (file, panel) in new[] { (stl, "ModelView"), (book, "SpreadsheetView"), (pdf, "PdfView") })
+        {
+            await Prepare(file);
+            Check(View() == panel && Displayed() == file,
+                $"{panel} restarts after idle release: " + View() + " " + Element<TextBlock>("ErrorText").Text);
+            if (file == pdf) break;
+            window.HidePreview();
+            Invoke("ReleaseIdleResources");
+            Check(Field("_webEnvironmentTask").GetValue(window) is null, "Next format starts its own environment");
+        }
     }
 
     private static void CheckAccentButtons()

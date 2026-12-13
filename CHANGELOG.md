@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.15 — 2026-12-14
+
+- Fix 3D models, interactive PDFs and spreadsheets failing to reopen after the preview window had been closed for 30 seconds. QuickPreview still frees the browser processes while idle.
+- Test each viewer through the application's normal WebView2 startup path after releasing the previous browser.
+
 ## 1.3.14 — 2026-12-14
 
 - Highlight **Open** with the Windows accent color and give **Show in folder**, **Preview** and **Back** visible button borders in both themes.

@@ -27,14 +27,18 @@ public partial class MainWindow
         _budgetEnvironment = null;
     }
 
-    private static Task<CoreWebView2Environment> CreateEnvironmentAsync()
+    // The loader lives for the process. WebView2 rejects setting its path again
+    // after the first load, even when the last browser has exited after idle.
+    private static readonly Lazy<string> BrowserDataFolder = new(() =>
     {
         if (File.Exists(Path.Combine(AppContext.BaseDirectory, "WebView2Loader.dll")))
             CoreWebView2Environment.SetLoaderDllFolderPath(AppContext.BaseDirectory);
-        var directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "QuickPreview", "WebView2");
-        return CoreWebView2Environment.CreateAsync(userDataFolder: directory);
-    }
+    });
+
+    private static Task<CoreWebView2Environment> CreateEnvironmentAsync() =>
+        CoreWebView2Environment.CreateAsync(userDataFolder: BrowserDataFolder.Value);
 
     // Only the wait belongs to the file. The shared creation is bounded separately
     // and may finish successfully after that file has been superseded.
