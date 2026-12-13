@@ -1,13 +1,15 @@
 # Changelog
 
-## Unreleased — selection latency and bounded prefetch
+## Unreleased
 
-- Wake selection reads from passive Explorer arrows and briefly coalesced selection events, without consuming keys or increasing idle polling. Preserve the sustained-read budget and origin/tab/focus guards.
-- Start isolated selections immediately for all preview types; retain the repeat delay for bursts and bypass it for cached candidates.
-- Cache up to three decoded images within the existing 128 MiB budget. After two matching moves and a 250 ms pause, prepare one predicted local JPEG; skip large/reparse/offline inputs, never queue ahead of a requested decoder, and cancel on selection, Hide or minimize.
-- Cache eight native document/archive/spreadsheet/text payloads within 16 MiB, with independent JSON ownership and source-version checks. Do not retain unsupported, failed, canceled or changed results.
-- Preserve full-resolution JPEG pixels, alpha, EXIF orientation and immediate 100% viewing. Reduced JPEG first-frame prototypes were rejected by strict detail-quality checks and are not enabled.
-- Add comparison and quality/scheduling/cache regressions. See [measurements and limitations](docs/PREVIEW_OPTIMIZATION_2026-12-13.md).
+- Highlight **Open** with the Windows accent color and give **Show in folder**, **Preview** and **Back** visible button borders in both themes.
+- Search text and filter tables, folders and archive listings. Preview a file inside a folder and return to the selected row. Pin the displayed file, copy its path or reload it with F5.
+- Compare two selected images side by side or switch between A and B. Zoom and pan stay in sync.
+- Follow Explorer selection changes sooner, reuse an in-flight JPEG decode and cancel obsolete work during rapid navigation. Restore a reading-sized window after viewing small photos.
+- Transfer decoded pixels and parsed data from the Rust worker in memory. Keep full-resolution JPEG detail within the existing pixel budget. Debug timings stay on screen with file logging opt-in.
+- Limit the rendered cache to three entries within 128 MiB and parsed results to eight within 16 MiB. Predict at most one nearby local JPEG. Clear both caches and release embedded viewers after 30 seconds with the preview closed.
+- Match the initial viewing angle of Explorer3DPreview for STL, STEP/STP, 3MF, OBJ, AMF, PLY and OFF when it handles that extension. Preserve manual rotation on refresh.
+- Refresh the [screenshot gallery](assets/screenshots/README.md) with generated demo files. See [performance tests and limitations](docs/PREVIEW_OPTIMIZATION_2026-12-13.md).
 
 ## 1.3.13 — 2026-12-09
 

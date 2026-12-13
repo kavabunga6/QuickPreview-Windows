@@ -356,8 +356,10 @@ internal static class Program
         var contents = Element<ListView>("FolderEntriesList");
         contents.SelectedItem = contents.Items.Cast<object>().Single(item =>
             (string?)item.GetType().GetProperty("Name")?.GetValue(item) == "a.png");
+        RenderLayout("folder", "OpenFileButton", "BrowseButton", "RevealInFolderButton");
         await (Task)Invoke("BrowseSelectedAsync")!;
         Check(Displayed() == first && View() == "ImageView", "Explicit nested preview in the hidden host");
+        RenderLayout("nested", "OpenFileButton", "BrowseButton", "RevealInFolderButton");
         await (Task)Invoke("ReturnToFolderAsync")!;
         Check(Displayed() == fixtures && contents.SelectedItem is { } selected &&
             (string?)selected.GetType().GetProperty("Name")!.GetValue(selected) == "a.png", "Folder return selects the original row");
@@ -468,6 +470,7 @@ internal static class Program
         await BrowserFailuresAsync();
         if (Environment.GetCommandLineArgs().Contains("--browser")) await CheckHiddenBrowserAsync(fixtures);
         CheckSeekAndPause();
+        CheckAccentButtons();
         await Prepare(text);
         var firstFile = Element<TextBox>("PreviewText");
         Field("_previewLoading").SetValue(window, false);
@@ -646,6 +649,26 @@ internal static class Program
         Check(View() == "PdfView" && Displayed() == pdf, "PDF restarts after idle release");
     }
 
+    private static void CheckAccentButtons()
+    {
+        foreach (var name in new[] { "AudioPlayPauseButton", "VideoPlayPauseButton", "OpenFileButton" })
+        {
+            var button = Element<Button>(name);
+            button.ApplyTemplate();
+            var chrome = (Border)button.Template.FindName("Chrome", button);
+            var media = name != "OpenFileButton";
+            Check(chrome.CornerRadius == new CornerRadius(media ? 24 : 8) &&
+                chrome.Background == Application.Current.Resources["AccentBrush"] &&
+                button.Foreground == Application.Current.Resources["AccentTextBrush"] &&
+                (!media || button.Width == 48 && button.Height == 48), name + " keeps its accent and shape");
+        }
+        var contrast = typeof(App).Assembly.GetType("QuickPreview.ThemeService")!
+            .GetMethod("GetContrastingTextColor", Flags)!;
+        Color Text(Color background) => (Color)contrast.Invoke(null, new object[] { background })!;
+        Check(Text(Colors.DarkBlue) == Colors.White && Text(Colors.Gold) == Colors.Black &&
+            Text(Color.FromRgb(255, 0, 0)) == Colors.Black, "Contrasting labels for dark, light and red accents");
+    }
+
     private static void CheckSeekAndPause()
     {
         var slider = Element<Slider>("AudioPositionSlider");
@@ -687,6 +710,40 @@ internal static class Program
     }
 
     private static string? View() => (Field("_visualPreviewView").GetValue(window) as FrameworkElement)?.Name;
+
+    private static void CheckFooter(Border surface, bool browsing)
+    {
+        static Rect Bounds(FrameworkElement element, Visual parent) =>
+            element.TransformToAncestor(parent).TransformBounds(new Rect(element.RenderSize));
+        var open = Element<Button>("OpenFileButton");
+        var reveal = Element<Button>("RevealInFolderButton");
+        var browse = Element<Button>("BrowseButton");
+        var hint = Element<TextBlock>("ShortcutHint");
+        Check((browse.Visibility == Visibility.Visible) == browsing &&
+            (hint.Visibility == Visibility.Visible) != browsing, "Folder action replaces only the shortcut hint");
+        var left = Bounds(open, surface);
+        var right = Bounds(reveal, surface);
+        var middle = Bounds(browsing ? browse : hint, surface);
+        Check(Math.Abs(middle.Top + middle.Height / 2 - left.Top - left.Height / 2) <= 1,
+            "Middle action or shortcut stays centered vertically");
+        Check(Math.Abs(left.Top - right.Top) <= 1 && Math.Abs(left.Height - right.Height) <= 1 && Math.Abs(left.Height - 32) <= 1 &&
+            left.Right + 6 <= middle.Left && middle.Right + 6 <= right.Left &&
+            Math.Abs(middle.Left + middle.Width / 2 - surface.ActualWidth / 2) <= 1, "Footer alignment and spacing");
+        foreach (var button in browsing ? new[] { open, browse, reveal } : new[] { open, reveal })
+        {
+            var chrome = (Border)button.Template.FindName("Chrome", button);
+            var label = (ContentPresenter)chrome.Child;
+            var text = Bounds(label, button);
+            Check(chrome.Background is SolidColorBrush { Color.A: 255 } &&
+                chrome.Background == Application.Current.Resources[button == open ? "AccentBrush" : "ControlFillBrush"] &&
+                (button == open || chrome.BorderBrush == Application.Current.Resources["ControlStrokeBrush"]),
+                "Visible footer action " + button.Name);
+            Check(text.Left >= 6 && text.Right <= button.ActualWidth - 6 && text.Height <= button.ActualHeight &&
+                Math.Abs(text.Left + text.Width / 2 - button.ActualWidth / 2) <= 1 &&
+                Math.Abs(text.Top + text.Height / 2 - button.ActualHeight / 2) <= 1, "Centered footer label " + button.Name);
+        }
+    }
+
     private static void RenderLayout(string label, params string[] controls)
     {
         var type = typeof(App).Assembly.GetType("QuickPreview.ThemeService")!;
@@ -698,7 +755,7 @@ internal static class Program
         {
             Environment.SetEnvironmentVariable("QUICKPREVIEW_TEST_THEME", palette);
             type.GetMethod("ApplyTheme", Flags)!.Invoke(theme, null);
-            var targets = new[] { "SearchBox", "FileNameText", "FileMetaText", "OpenFileButton", "RevealInFolderButton", "SearchCount" };
+            var targets = new[] { "SearchBox", "FileNameText", "FileMetaText", "OpenFileButton", "RevealInFolderButton", "BrowseButton", "ShortcutHint", "SearchCount" };
             var originals = targets.Select(name => Element<FrameworkElement>(name)).Select(control =>
                 (Control: control, Original: (double)control.GetValue(Control.FontSizeProperty))).ToList();
             foreach (var (element, size) in originals) element.SetCurrentValue(Control.FontSizeProperty, size * scale);
@@ -735,6 +792,7 @@ internal static class Program
                         $"Centered and fully fitted {name} {width} {scale}");
                 }
             }
+            CheckFooter(surface, label is "folder" or "nested");
             var bounds = controls.Select(name => Element<FrameworkElement>(name))
                 .Select(control => control.TransformToAncestor(surface).TransformBounds(new Rect(control.RenderSize))).ToArray();
             Check(bounds.All(b => b.Width > 0 && b.Left >= 0 && b.Right <= width + 1 &&

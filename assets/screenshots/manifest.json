@@ -1,0 +1,124 @@
+{
+  "GeneratedDemoInputsOnly": true,
+  "SourceInputsUnchanged": true,
+  "CaptureMethod": "Hidden WPF visual tree with WebView2 pixels at the original control bounds",
+  "Screenshots": [
+    {
+      "Screenshot": "3d-model.png",
+      "DemoFile": "Demo-rotor.stl",
+      "Theme": "light",
+      "Width": 1040,
+      "Height": 720,
+      "FixtureSha256": "24D560E5DC9D0F4367404EE5DC4629343A6C815C929786D54550B28EDBA14FB7",
+      "ScreenshotSha256": "EC2DE2F0FB46B83179B0EA1D673AC1BA7FED1BC6DBB4DE6EF512F5B23CE674A8"
+    },
+    {
+      "Screenshot": "spreadsheet.png",
+      "DemoFile": "Demo-inventory.xlsx",
+      "Theme": "light",
+      "Width": 1040,
+      "Height": 720,
+      "FixtureSha256": "FE9D8C173817C094E74D3D9C52FB1F0A40D2EB69CDB5FBAB6FDE5624B1BC5DE8",
+      "ScreenshotSha256": "9B96389E8D8104CF50B072AD122EB5EA793EE1AE3A0C2D8BEFD92C9FDFEDD90C"
+    },
+    {
+      "Screenshot": "pdf.png",
+      "DemoFile": "Demo-design-guide.pdf",
+      "Theme": "light",
+      "Width": 1040,
+      "Height": 720,
+      "FixtureSha256": "89854AE9A51C1B76AA06059B1BDFBEB44E576E55AC8672CA6B83285C63821EC1",
+      "ScreenshotSha256": "14974D2D2FAAC8249C35D6C6C23DE632C294EE84143EAF9F73B964A8E5D8C3E1"
+    },
+    {
+      "Screenshot": "archive.png",
+      "DemoFile": "Demo-workshop.zip",
+      "Theme": "dark",
+      "Width": 1040,
+      "Height": 720,
+      "FixtureSha256": "03E7F5F9DBA9EB508BE03DB49547867012909EC73D04B7BCD81EA44B4EC57DE4",
+      "ScreenshotSha256": "93FE053BC8CF5DCFAA48F73798B6E81A8D308F59D8E54FB7644BAAABBC99D7A2"
+    },
+    {
+      "Screenshot": "source-code.png",
+      "DemoFile": "Demo-preview.json",
+      "Theme": "dark",
+      "Width": 1040,
+      "Height": 720,
+      "FixtureSha256": "FAC7186260413E4CCC469B4EF7CB847C4DB8375ACCC804D8B366E57051926B47",
+      "ScreenshotSha256": "9BA92E773E2FA3733CFA3ABABEA7B6144E45E247955A924FD55986E224F06529"
+    },
+    {
+      "Screenshot": "image.png",
+      "DemoFile": "Demo-landscape.png",
+      "Theme": "dark",
+      "Width": 1040,
+      "Height": 720,
+      "FixtureSha256": "0F563829899041FC9F168F80B03494C11F3F695D36B25FAEE4732F575E847C7B",
+      "ScreenshotSha256": "90F77D5AC7FD23302ADAA83AC487731460C903EBCB504D5EDA0689252DA7BD07"
+    },
+    {
+      "Screenshot": "word.png",
+      "DemoFile": "Demo-project-brief.docx",
+      "Theme": "light",
+      "Width": 1040,
+      "Height": 720,
+      "FixtureSha256": "06B61FFDAC0C7D7C2AB318A2135453201620260D80EEE4B254726C383C2179D6",
+      "ScreenshotSha256": "42AD60D2C768FAF7DA431F4096B8881EEBCBBB5756B51B752CD0C5D92D43EDB2"
+    },
+    {
+      "Screenshot": "step-model.png",
+      "DemoFile": "Demo-bracket.step",
+      "Theme": "light",
+      "Width": 1040,
+      "Height": 720,
+      "FixtureSha256": "11AD8B011D51966068E504CD0C4378A16E083AFB424C6C301CE6EFB5D041C073",
+      "ScreenshotSha256": "1B79E3D1949DAD8E238F36DFADA9BDF86B1E53878C6023FCEE18BB64DAC504E6"
+    },
+    {
+      "Screenshot": "step-source.png",
+      "DemoFile": "Demo-bracket.step",
+      "Theme": "dark",
+      "Width": 1040,
+      "Height": 720,
+      "FixtureSha256": "11AD8B011D51966068E504CD0C4378A16E083AFB424C6C301CE6EFB5D041C073",
+      "ScreenshotSha256": "BC318984C0D6EBA10A54152FD2C542A9EC9CE45C545AAE2CA236A330A7056221"
+    },
+    {
+      "Screenshot": "folder.png",
+      "DemoFile": "Workshop",
+      "Theme": "light",
+      "Width": 1040,
+      "Height": 720,
+      "FixtureSha256": "E41333BD1848D3389B601008FB1771BBE9845A831CEB45CF9D8BD01056D2FC65",
+      "ScreenshotSha256": "59FE8373FAB1E9E8C7E310C0953B59C3C1043D8B0EC96E59F6B673258A45DB41"
+    },
+    {
+      "Screenshot": "comparison.png",
+      "DemoFile": "Demo-landscape.png",
+      "Theme": "dark",
+      "Width": 1040,
+      "Height": 720,
+      "FixtureSha256": "0F563829899041FC9F168F80B03494C11F3F695D36B25FAEE4732F575E847C7B",
+      "SecondFile": "Demo-sunset.png",
+      "SecondSha256": "37B1221F01AA8783FC489A8F81F51CBFBBE541FA85369407D3292E78D6D2C1AA",
+      "ScreenshotSha256": "C56294E0557578C580C7970F2E2425D8F5C6DE0DF852D533EF3F683D5A034D21"
+    },
+    {
+      "Screenshot": "search.png",
+      "DemoFile": "Demo-workshop.zip",
+      "Theme": "light",
+      "Width": 1040,
+      "Height": 720,
+      "FixtureSha256": "03E7F5F9DBA9EB508BE03DB49547867012909EC73D04B7BCD81EA44B4EC57DE4",
+      "ScreenshotSha256": "EA5A5B857590E2C7CFD68FEF81505631284909EE0DBB1F21F847DD53F5E0D6DB"
+    },
+    {
+      "Screenshot": "settings.png",
+      "Theme": "dark",
+      "Width": 580,
+      "Height": 520,
+      "ScreenshotSha256": "0D17533B55271A04D84456024EFDF9CED508E42C0924EA02CAF65EC07C7F6485"
+    }
+  ]
+}

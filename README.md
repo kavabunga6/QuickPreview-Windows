@@ -1,177 +1,139 @@
 # QuickPreview for Windows
 
-### Quick Look-style file preview for Windows — select a file in File Explorer or on the desktop and press <kbd>Space</kbd>
-
 [![Latest release](https://img.shields.io/github/v/release/kavabunga6/QuickPreview-Windows?display_name=tag&sort=semver)](https://github.com/kavabunga6/QuickPreview-Windows/releases/latest)
 [![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?logo=windows)](https://github.com/kavabunga6/QuickPreview-Windows/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-QuickPreview is an open-source file previewer for Windows. It brings the familiar macOS Quick Look workflow to Windows: highlight a file in Explorer or on the desktop, press <kbd>Space</kbd>, and preview images, videos, music, text, source code, folders, and other formats supported by Windows.
+Select a file or folder in File Explorer or on the desktop and press <kbd>Space</kbd>. QuickPreview opens a local preview, much like Quick Look on macOS. Use the arrow keys to browse, then press <kbd>Space</kbd> again to close.
 
-**[Download QuickPreview for Windows](https://github.com/kavabunga6/QuickPreview-Windows/releases/latest/download/QuickPreview-Setup.exe)**
+**[Download QuickPreview-Setup.exe](https://github.com/kavabunga6/QuickPreview-Windows/releases/latest/download/QuickPreview-Setup.exe)** · [Latest release](https://github.com/kavabunga6/QuickPreview-Windows/releases/latest) · [Changelog](CHANGELOG.md)
 
 <p align="center">
-  <a href="assets/screenshots/3d-model.png"><img src="assets/screenshots/3d-model.png" width="900" alt="QuickPreview showing an original generated STL turbine model" /></a>
+  <a href="assets/screenshots/3d-model.png"><img src="assets/screenshots/3d-model.png" width="900" alt="An STL turbine in the QuickPreview 3D viewer" /></a>
 </p>
 
-## Features
+## Getting started
 
-- Switch between **Visual** and **Text** for source-based formats, preserving the loaded model and camera. The switcher appears only when a source preview is available.
-- Rotate and zoom STEP/STL/3MF/OBJ and other CAD/3D models locally, with bundled STEP/IGES/BREP tessellation.
-- Inspect DWG/DXF model-space drawings, SVG, design/RAW images, local font files, CSV tables, emails and EPUB books.
-- Inspect SQLite tables, EVTX events, PCAP packets, ISO directory entries, PE binaries and certificate metadata without executing files.
-- Open or close a file preview with <kbd>Space</kbd> in Windows File Explorer or on the desktop, including OneDrive and Public desktop items.
-- A macOS-inspired window with antialiased rounded corners, compact controls, and brief transitions that respect Windows animation preferences.
-- Follow the actual File Explorer selection with arrow keys, using Explorer's current sort, grouping, and icon layout.
-- Keep preview and Explorer selection synchronized, including when the preview window has focus.
-- Show a loading message during slow file changes in an already open preview.
-- Preview images at their original resolution within resource limits, reducing large images while fitting the window to the screen.
-- Zoom images from 5% to 800% with the mouse wheel, keyboard, or on-screen controls.
-- Pan around a zoomed image by dragging it with the left mouse button.
-- Respect EXIF Orientation, so portrait photos stay portrait.
-- Play audio and video with seeking, volume control, mute, and media controls.
-- Show embedded MP3, M4A, and FLAC artwork through the Windows thumbnail provider.
-- Preview text, Markdown, YAML, CSV, logs, and popular source-code formats.
-- Pretty-print valid JSON and XML while keeping malformed documents available as raw text.
-- Read PDF documents interactively with page navigation, scrolling, zoom, search, and printing.
-- List ZIP, 7z, RAR, TAR, and compressed TAR contents without extracting files, including paths, sizes, and modification times.
-- View Excel and OpenDocument spreadsheets as tables with merged cells, column widths, basic formatting, worksheet selection and zoom.
-- Read Word documents and PowerPoint slide text locally, including OpenDocument files.
-- Browse a scrollable folder list of names, types and sizes without opening its files.
-- Show Windows-generated thumbnails for other known file types.
-- Follow the Windows light/dark theme and system accent color automatically.
-- Run quietly in the system tray with optional startup at Windows sign-in.
-- Install per user without administrator privileges.
+Run the installer on **Windows 10 or 11 (x64)**. It installs for your account, adds a Start menu shortcut and registers an uninstaller in Windows Settings. You do not need administrator rights or a separate .NET installation.
 
-## Screenshots
+QuickPreview runs in the system tray. Double-click its icon to configure startup at sign-in. The interface is in Russian and follows the Windows light or dark theme.
 
-All screenshots use generated demo files with fictional content. Click an image to view it at full size.
-The [screenshot generator](tests/GithubScreenshots/README.md) recreates the files and captures the actual application window.
+- **Browse** with the arrow keys. The preview follows Explorer’s selection, including its sort order and icon grid. Closing the originating Explorer tab or window closes the preview.
+- **Search, refresh or pin** from the title bar. Pinning keeps the current file on screen while you change the selection in Explorer.
+- **Switch between Visual and Text** using the icons beside Close. The switch stays visible and is disabled for files without a second view. Switching to source text and back preserves the loaded 3D model and camera.
+- **Open** the displayed file in its default app or **Show in folder** from the bottom bar. In a folder preview, select a file and choose **Preview** or double-click it. **Back** returns to the same row.
+- **Compare photos** by selecting two supported images and pressing <kbd>Space</kbd>. Zoom and pan move both together. In side-by-side mode, Open and Copy act on image A. Switch to B to target the second file.
 
-<table>
-  <tr>
-    <th>Excel worksheet</th>
-    <th>PDF document</th>
-  </tr>
-  <tr>
-    <td><a href="assets/screenshots/spreadsheet.png"><img src="assets/screenshots/spreadsheet.png" alt="Generated Excel inventory with merged cells, formatting and worksheet tabs" /></a></td>
-    <td><a href="assets/screenshots/pdf.png"><img src="assets/screenshots/pdf.png" alt="Generated two-page PDF guide in QuickPreview" /></a></td>
-  </tr>
-  <tr>
-    <th>STEP model</th>
-    <th>STEP source text</th>
-  </tr>
-  <tr>
-    <td><a href="assets/screenshots/step-model.png"><img src="assets/screenshots/step-model.png" alt="Original generated STEP bracket in the visual representation" /></a></td>
-    <td><a href="assets/screenshots/step-source.png"><img src="assets/screenshots/step-source.png" alt="The same generated STEP file with the Text icon selected" /></a></td>
-  </tr>
-  <tr>
-    <th>ZIP archive</th>
-    <th>JSON source code</th>
-  </tr>
-  <tr>
-    <td><a href="assets/screenshots/archive.png"><img src="assets/screenshots/archive.png" alt="ZIP archive containing only generated demo files" /></a></td>
-    <td><a href="assets/screenshots/source-code.png"><img src="assets/screenshots/source-code.png" alt="Fictional JSON configuration in the dark theme" /></a></td>
-  </tr>
-  <tr>
-    <th>PNG image</th>
-    <th>Word document</th>
-  </tr>
-  <tr>
-    <td><a href="assets/screenshots/image.png"><img src="assets/screenshots/image.png" alt="Original generated PNG artwork with image zoom controls" /></a></td>
-    <td><a href="assets/screenshots/word.png"><img src="assets/screenshots/word.png" alt="Generated Word project brief with fictional demonstration text" /></a></td>
-  </tr>
-</table>
+## What you can preview
+
+| Files | Preview |
+| --- | --- |
+| Photos, RAW, design files and SVG | EXIF orientation, wheel zoom, drag to pan and fit to window |
+| Audio and video | Playback, seeking, volume and available cover art. Supported codecs depend on Windows |
+| PDF | Interactive reader with search and zoom. Windows can render individual pages if WebView2 is unavailable |
+| XLSX, XLS, ODS, CSV and TSV | Tables with sheet selection, merged cells and basic formatting where available |
+| Word, PowerPoint, OpenDocument, email and EPUB | Extracted text. Legacy DOC and PPT depend on installed Windows search filters |
+| ZIP, 7z, RAR, TAR and compressed TAR | Up to 1,000 entries with paths, sizes and dates, without extracting files |
+| Folders | Up to 4,096 top-level entries. In-place previews skip subfolders, shortcuts and reparse points |
+| Source code, logs, Markdown, YAML, JSON and XML | Searchable text and formatting for valid JSON and XML |
+| STEP, STL, OBJ, 3MF, IGES, glTF and other 3D formats | Local 3D viewer with orbit, zoom, fit and optional edges |
+| DWG and DXF | Supported 2D model-space geometry |
+| SQLite, EVTX, PCAP, ISO, PE, certificates and fonts | Tables, events, packets, directory listings, metadata or font samples |
+
+Interactive PDF, 3D and Excel-style worksheet views use the Microsoft Edge WebView2 Runtime. CAD importers are bundled. Office previews use saved content without running macros or recalculating formulas. For full document layout, charts or password-protected content, open the file in its application.
+
+If **Explorer3DPreview** is registered as the thumbnail provider for the selected extension, QuickPreview uses its orthographic viewing angle for STL, 3MF, AMF, OBJ, PLY, OFF, STEP and STP. Otherwise the viewer keeps its default perspective. **Fit** recenters the model without resetting your rotation.
+
+See [supported formats and limits](SUPPORTED_FORMATS.md) for the full list and fallback behavior.
 
 ## Keyboard shortcuts
 
-Select two supported raster images in Explorer and press **Space** to compare them. Zoom and drag move both images together. In side-by-side mode the first image is the target of Open and Copy. Switch to B to act on the second image.
+Explorer keeps its own navigation keys while it has focus. These shortcuts apply in the preview window.
 
-The viewer shortcuts below apply when the preview has keyboard focus. Explorer keeps its own selection and navigation keys while it has focus.
-
-| Shortcut | Action |
+| Keys | Action |
 | --- | --- |
-| <kbd>Space</kbd> | Open or close preview |
-| <kbd>↑</kbd> / <kbd>↓</kbd> / <kbd>←</kbd> / <kbd>→</kbd> | Follow Explorer selection; previous/next item when the preview has focus |
-| <kbd>Esc</kbd> | Close search first, then the preview |
-| <kbd>Enter</kbd> | Use the focused control or preview a selected file inside a folder. Otherwise open the displayed file |
-| <kbd>Backspace</kbd> | Return from a nested file to its row in the folder |
-| <kbd>Ctrl</kbd>+<kbd>F</kbd> | Find text or filter CSV/TSV rows, folder names and archive entries |
-| <kbd>F3</kbd> / <kbd>Shift</kbd>+<kbd>F3</kbd> | Next / previous match |
-| <kbd>Ctrl</kbd>+<kbd>C</kbd> | Copy selected text or the displayed bitmap at preview resolution |
-| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd> | Copy the full path of the displayed file |
-| <kbd>1</kbd> / <kbd>2</kbd> / <kbd>3</kbd> | Show A, B or both images |
-| <kbd>Ctrl</kbd>+<kbd>P</kbd> | Pin the current preview or resume following Explorer |
-| <kbd>F5</kbd> | Reload after saving. Keep text scroll position, image zoom and pan, or 3D camera |
-| <kbd>+</kbd> / <kbd>−</kbd> | Zoom an image in or out |
-| <kbd>Ctrl</kbd>+<kbd>0</kbd> | Fit an image to the preview window |
-| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd> | Show the current file in Explorer |
+| **Space** / **Esc** | Close the preview. Esc closes an open search first |
+| **← ↑ ↓ →** | Navigate files when the focused control does not use the arrows |
+| **Enter** | Preview a file selected in the folder list, activate a focused control or open the displayed file |
+| **Backspace** | Return to the parent folder from an in-place preview |
+| **Ctrl+F** | Search text or filter folder, archive and CSV/TSV rows |
+| **F3** / **Shift+F3** | Find the next or previous text match |
+| **Ctrl+C** | Copy selected text or the image at preview resolution |
+| **Ctrl+Shift+C** | Copy the full file path |
+| **Ctrl+Shift+E** | Show the file in Explorer |
+| **Ctrl+P** | Pin or resume following Explorer |
+| **F5** | Reload a single file while keeping text scroll position, manual image zoom and pan, or the 3D camera |
+| **+** / **−** / **Ctrl+0** | Zoom an image in or out (5–800%) or fit it to the window |
+| **1** / **2** / **3** | Show image A, image B or both |
 
-## Installation
+## Screenshots
 
-1. Download **QuickPreview-Setup.exe** from the [latest release](https://github.com/kavabunga6/QuickPreview-Windows/releases/latest).
-2. Run the installer. Administrator rights are not required.
-3. Select a file in File Explorer or on the desktop and press <kbd>Space</kbd>.
+The [screenshot generator](tests/GithubScreenshots/README.md) uses synthetic files. Select an image to view it at full size.
 
-The installer adds QuickPreview to the Start menu and Windows Installed Apps. It also includes a standard uninstaller. The release is self-contained, so a separate .NET installation is not required.
+<table>
+  <tr><th>Excel worksheet</th><th>PDF</th></tr>
+  <tr>
+    <td><a href="assets/screenshots/spreadsheet.png"><img src="assets/screenshots/spreadsheet.png" alt="Worksheet with formatted cells and sheet tabs" /></a></td>
+    <td><a href="assets/screenshots/pdf.png"><img src="assets/screenshots/pdf.png" alt="Multi-page PDF in the document viewer" /></a></td>
+  </tr>
+  <tr><th>STEP model</th><th>STEP source</th></tr>
+  <tr>
+    <td><a href="assets/screenshots/step-model.png"><img src="assets/screenshots/step-model.png" alt="Interactive 3D view of a STEP part" /></a></td>
+    <td><a href="assets/screenshots/step-source.png"><img src="assets/screenshots/step-source.png" alt="Text view of the same STEP file" /></a></td>
+  </tr>
+  <tr><th>ZIP archive</th><th>Folder</th></tr>
+  <tr>
+    <td><a href="assets/screenshots/archive.png"><img src="assets/screenshots/archive.png" alt="File list inside a ZIP archive" /></a></td>
+    <td><a href="assets/screenshots/folder.png"><img src="assets/screenshots/folder.png" alt="Folder contents in the preview window" /></a></td>
+  </tr>
+  <tr><th>PNG image</th><th>JSON</th></tr>
+  <tr>
+    <td><a href="assets/screenshots/image.png"><img src="assets/screenshots/image.png" alt="Image with zoom and fit controls" /></a></td>
+    <td><a href="assets/screenshots/source-code.png"><img src="assets/screenshots/source-code.png" alt="Formatted JSON in the text viewer" /></a></td>
+  </tr>
+  <tr><th>Image comparison</th><th>Archive search</th></tr>
+  <tr>
+    <td><a href="assets/screenshots/comparison.png"><img src="assets/screenshots/comparison.png" alt="Two generated landscapes side by side with shared zoom controls" /></a></td>
+    <td><a href="assets/screenshots/search.png"><img src="assets/screenshots/search.png" alt="ZIP file list filtered by the docs folder" /></a></td>
+  </tr>
+  <tr><th>Word document</th><th>Settings</th></tr>
+  <tr>
+    <td><a href="assets/screenshots/word.png"><img src="assets/screenshots/word.png" alt="Text extracted from a Word document" /></a></td>
+    <td><a href="assets/screenshots/settings.png"><img src="assets/screenshots/settings.png" alt="QuickPreview settings and Windows sign-in option" /></a></td>
+  </tr>
+</table>
 
-### New in 1.3.13
+## Performance and memory
 
-Adds a resource-limited Rust module for images, document/archive/spreadsheet parsing, technical inspection and 3D preflight, with existing renderers retained where needed. Photos replace each other directly without animation or a blank intermediate frame, fit immediately and use an adaptive window size. Recent rendered images and drawings remain cached for fast reopening. Timing diagnostics are available only in the [Debug build](docs/DEBUG_PREVIEW.md). See the [changelog](CHANGELOG.md), [backend boundaries and measurements](docs/RUST_BACKEND.md), and [supported formats and limitations](SUPPORTED_FORMATS.md).
-
-## Settings and startup
-
-Double-click the QuickPreview tray icon, or right-click it and choose **Settings**. The settings window includes an option to launch QuickPreview automatically when you sign in to Windows. The interface follows the active Windows theme.
+- During photo navigation, the previous image and title stay together until the next preview is ready. Both update without a transition animation. Compact windows for small photos and panoramas return to a reading size for documents.
+- After two matching navigation steps, QuickPreview may prepare one nearby JPEG of up to 8 MiB on a local fixed drive. Prediction uses recent selections without querying Explorer for the next file. Selecting another item cancels unused work.
+- QuickPreview checks file metadata before reusing a result. The in-memory cache holds up to three rendered images or drawings within 128 MiB and up to eight parsed results within a separate 16 MiB. These limits exclude active views and WebView2.
+- Hiding the preview keeps up to two rendered results. After 30 seconds without reopening, QuickPreview clears both caches and releases the browser controls. Memory pressure can clear the caches earlier.
+- Ordinary raster previews accept up to 64 megapixels and display up to 16 megapixels. The viewer indicates reduced resolution. Resource limits on worker processes do not provide a security sandbox.
 
 ## Build from source
 
-Requirements:
+The Rust worker decodes supported images, parses documents and archives, and checks 3D model complexity before rendering. WPF and WebView2 display the results.
 
-- Windows 10 or 11, x64
-- [.NET 6 SDK](https://dotnet.microsoft.com/download/dotnet/6.0)
-- A Windows x64 Rust toolchain/linker for the native preview module
-- [Inno Setup 6](https://jrsoftware.org/isinfo.php) for building the installer
+Use the [.NET 6 SDK](https://dotnet.microsoft.com/download/dotnet/6.0) on Windows x64. For the native worker, install Rust with Cargo and a Windows x64 linker.
 
 ```powershell
-./tools/Build-RustWorker.ps1
+.\tools\Build-RustWorker.ps1
 dotnet build -c Release
+```
+
+To package the self-contained installer, install [Inno Setup 6](https://jrsoftware.org/isinfo.php) and run the following command from the repository root.
+
+```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\installer\build-installer.ps1
 ```
 
-The self-contained installer is written to `artifacts\QuickPreview-Setup.exe`.
-The installer script builds and includes the Rust module automatically; use
-`-SkipRust` for a managed fallback build. The native module handles images,
-documents, spreadsheets, archives, source/technical data and 3D preflight.
-See the [backend boundaries and measurements](docs/RUST_BACKEND.md) and
-[native build/protocol documentation](native/image-worker-rust/README.md).
+The script builds the Rust worker and writes `artifacts\QuickPreview-Setup.exe`. Pass `-SkipRust` for a managed fallback build.
 
-## Notes
+The [Debug build](docs/DEBUG_PREVIEW.md) shows preview timings on screen. Set `QUICKPREVIEW_DEBUG_LOGS=1` before launching it to enable timing and resource logs.
 
-- The in-memory rendered cache holds up to three recent results within 128 MiB of bitmap data. The separate parsed-data cache has a 16 MiB budget. These budgets exclude live views and WebView2. Both caches clear under memory pressure or after three minutes with the preview closed.
-
-- Available video formats depend on media codecs installed in Windows.
-- Interactive PDF preview uses the Microsoft Edge WebView2 Runtime. If it is unavailable, the Windows PDF renderer displays pages with previous/next page controls.
-- Rounded window edges use a transparent WPF frame with an opaque interior. PDF, 3D and spreadsheet previews use WebView2 composition controls; native DWM shadows are not guaranteed.
-- Office content preview supports DOCX/XLSX/PPTX and their macro/template variants, plus ODT/ODS/ODP. Spreadsheets retain basic cell formatting and merged ranges; Word and PowerPoint show readable text. Original page layouts, images and charts require opening the document. Macros, formulas and external links are never executed.
-- Legacy DOC/PPT content uses installed Windows Office search filters. Legacy XLS cells are read locally with simplified formatting. Protected files require opening in an office application.
-- Spreadsheet number formats include scaled units, custom zero sections, percentages, dates and elapsed times. Unsupported or invalid formats fall back to the saved value.
-- Archive listings are limited to 1,000 entries and a bounded reading time. Archives with encrypted filenames need to be opened in an archive application to enter a password.
-- 3D preview uses locally bundled browser/WASM libraries and the installed WebView2 Runtime; no CAD application or runtime Node.js installation is required. DWG/DXF show supported 2D model-space entities rather than complete AutoCAD layouts/solids.
-- Raster decoders, drawing workers, Windows thumbnails and music artwork run in child processes with time and memory limits. The thumbnail worker requests 900 px for file previews and 512 px for audio covers, without falling back to an icon. Playback starts independently of artwork. A worker job limits resources and is not a security sandbox. WPF, system media playback and WebView2 use their own rendering paths. Ordinary raster images accept up to 64 megapixels and 32,768 pixels per side; the displayed bitmap is limited to 16 megapixels and 16,384 pixels per side. A status message identifies reduced previews. Very large or unsupported files can still be opened with the normal **Open** action.
-- Folder previews show a scrollable, virtualized list of up to 4,096 naturally sorted top-level entries within a time budget, with directories first. Listing reads metadata only. Select an ordinary file and press **Enter** or double-click to preview it in place. Nested browsing skips directories, shortcuts and reparse points. Slow or unavailable filesystem reads do not block the UI.
-- XML parsing forbids DTDs and nesting beyond 128 levels. Plain XML remains readable as raw text when formatting fails; documents that require unsafe XML are refused.
-- Third-party license texts and 3D module provenance ship with the installation.
-
-## Русский
-
-[Что изменилось после ревью 1.3.13 и как проверить в фоне](docs/REVIEW_1.3.13_RU.md)
-
-Выделите две фотографии и нажмите **Пробел** для сравнения. В окне просмотра клавиши **1 / 2 / 3** показывают первое фото, второе или оба рядом. **Ctrl+F** открывает поиск или фильтр, **Ctrl+C** копирует выделенный текст или изображение, **Ctrl+Shift+C** копирует путь. **Ctrl+P** закрепляет просмотр, **F5** обновляет файл после сохранения. В списке папки **Enter** показывает выбранный файл, **Backspace** возвращает к прежней строке.
-
-QuickPreview — открытый просмотрщик файлов для Windows в стиле Quick Look на macOS. Выделите файл в Проводнике или на рабочем столе и нажмите <kbd>Space</kbd>: приложение покажет фото, видео, музыку, текст, PDF, содержимое архивов, документы Office и содержимое папок. Стрелки переключают выделение в текущем порядке Проводника, а предпросмотр следует за ним.
-
-Настройки открываются двойным щелчком по значку в трее. Там можно включить запуск вместе с Windows. Установщик работает без прав администратора, добавляет ярлык в меню «Пуск» и штатное удаление через список установленных приложений.
+[Image navigation](docs/IMAGE_NAVIGATION.md) · [Rust backend](docs/RUST_BACKEND.md) · [Worker protocol](native/image-worker-rust/README.md) · [Review notes in Russian](docs/REVIEW_1.3.13_RU.md)
 
 ## License
 
-QuickPreview is released under the [MIT License](LICENSE).
+[MIT](LICENSE) · [Third-party notices](THIRD-PARTY-NOTICES.md)

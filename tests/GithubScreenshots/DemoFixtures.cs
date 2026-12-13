@@ -31,6 +31,7 @@ internal static class DemoFixtures
         var paths = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["image"] = Path.Combine(directory, "Demo-landscape.png"),
+            ["sunset"] = Path.Combine(directory, "Demo-sunset.png"),
             ["model"] = Path.Combine(directory, "Demo-rotor.stl"),
             ["step"] = Path.Combine(directory, "Demo-bracket.step"),
             ["obj"] = Path.Combine(directory, "Demo-rotor.obj"),
@@ -42,6 +43,7 @@ internal static class DemoFixtures
             ["word"] = Path.Combine(directory, "Demo-project-brief.docx")
         };
         WriteImage(paths["image"]);
+        WriteImage(paths["sunset"], sunset: true);
         var rotor = Rotor();
         WriteStl(paths["model"], rotor);
         WriteObj(paths["obj"], rotor);
@@ -319,23 +321,26 @@ internal static class DemoFixtures
         Write($"trailer\n<< /Size {objects.Length + 1} /Root 1 0 R /Info 9 0 R >>\nstartxref\n{xref}\n%%EOF\n");
     }
 
-    private static void WriteImage(string path)
+    private static void WriteImage(string path, bool sunset = false)
     {
         var visual = new DrawingVisual();
         using (var context = visual.RenderOpen())
         {
-            context.DrawRectangle(new LinearGradientBrush(Color.FromRgb(22, 65, 90), Color.FromRgb(56, 137, 155), 90), null, new Rect(0, 0, 1500, 900));
-            context.DrawEllipse(new SolidColorBrush(Color.FromRgb(255, 207, 106)), null, new Point(1130, 240), 105, 105);
+            var sky = sunset
+                ? new LinearGradientBrush(Color.FromRgb(65, 45, 99), Color.FromRgb(255, 153, 85), 90)
+                : new LinearGradientBrush(Color.FromRgb(22, 65, 90), Color.FromRgb(56, 137, 155), 90);
+            context.DrawRectangle(sky, null, new Rect(0, 0, 1500, 900));
+            context.DrawEllipse(new SolidColorBrush(Color.FromRgb(255, 207, 106)), null, new Point(1130, sunset ? 455 : 240), 105, 105);
             void Polygon(string color, params Point[] points)
             {
                 var geometry = new StreamGeometry();
                 using (var drawing = geometry.Open()) { drawing.BeginFigure(points[0], true, true); drawing.PolyLineTo(points.Skip(1).ToArray(), true, false); }
                 context.DrawGeometry((Brush)new BrushConverter().ConvertFromString(color)!, null, geometry);
             }
-            Polygon("#2F7083", new(0, 560), new(260, 265), new(565, 610), new(845, 320), new(1230, 650), new(1500, 440), new(1500, 900), new(0, 900));
-            Polygon("#A9D6D3", new(0, 680), new(225, 475), new(470, 735), new(745, 535), new(1050, 760), new(1310, 570), new(1500, 720), new(1500, 900), new(0, 900));
-            Polygon("#E6E7D2", new(0, 795), new(280, 695), new(610, 805), new(990, 680), new(1500, 830), new(1500, 900), new(0, 900));
-            context.DrawText(new FormattedText("DEMO LANDSCAPE", Invariant, FlowDirection.LeftToRight, new Typeface("Segoe UI Semibold"), 38, Brushes.White, 1), new Point(66, 66));
+            Polygon(sunset ? "#63406D" : "#2F7083", new(0, 560), new(260, 265), new(565, 610), new(845, 320), new(1230, 650), new(1500, 440), new(1500, 900), new(0, 900));
+            Polygon(sunset ? "#B45B74" : "#A9D6D3", new(0, 680), new(225, 475), new(470, 735), new(745, 535), new(1050, 760), new(1310, 570), new(1500, 720), new(1500, 900), new(0, 900));
+            Polygon(sunset ? "#F99B73" : "#E6E7D2", new(0, 795), new(280, 695), new(610, 805), new(990, 680), new(1500, 830), new(1500, 900), new(0, 900));
+            context.DrawText(new FormattedText(sunset ? "DEMO SUNSET" : "DEMO LANDSCAPE", Invariant, FlowDirection.LeftToRight, new Typeface("Segoe UI Semibold"), 38, Brushes.White, 1), new Point(66, 66));
             context.DrawText(new FormattedText("Original synthetic image  /  1500 × 900", Invariant, FlowDirection.LeftToRight, new Typeface("Segoe UI"), 21, new SolidColorBrush(Color.FromRgb(194, 224, 230)), 1), new Point(69, 120));
         }
         var bitmap = new RenderTargetBitmap(1500, 900, 96, 96, PixelFormats.Pbgra32); bitmap.Render(visual);

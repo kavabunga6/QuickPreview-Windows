@@ -96,16 +96,25 @@
       <Setter Property="BorderBrush" Value="Transparent" />
     </Style>
 
-    <Style x:Key="ToolbarButtonStyle" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+    <Style x:Key="FooterButtonStyle" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
       <Setter Property="Height" Value="32" />
       <Setter Property="MinHeight" Value="32" />
+      <Setter Property="MinWidth" Value="88" />
       <Setter Property="Padding" Value="12,0" />
+      <Setter Property="FontSize" Value="12.5" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+      <Style.Triggers>
+        <!-- Reserve the same space for the thicker keyboard focus border. -->
+        <Trigger Property="IsKeyboardFocused" Value="True">
+          <Setter Property="Padding" Value="11,0" />
+        </Trigger>
+      </Style.Triggers>
+    </Style>
+
+    <Style x:Key="LinkButtonStyle" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
       <Setter Property="Background" Value="Transparent" />
       <Setter Property="BorderBrush" Value="Transparent" />
       <Setter Property="FontSize" Value="12.5" />
-    </Style>
-
-    <Style x:Key="LinkButtonStyle" TargetType="Button" BasedOn="{StaticResource ToolbarButtonStyle}">
       <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
       <Setter Property="Padding" Value="7,3" />
       <Setter Property="Height" Value="30" />
@@ -135,37 +144,51 @@
       <Setter Property="FontSize" Value="17" />
     </Style>
 
+    <!-- Both primary actions keep the system accent and its contrasting label
+         when hovered. The focus outline never changes the measured size. -->
+    <ControlTemplate x:Key="AccentButtonTemplate" TargetType="Button">
+      <Border x:Name="Chrome" Background="{DynamicResource AccentBrush}"
+              CornerRadius="{DynamicResource AccentButtonRadius}" Padding="{TemplateBinding Padding}"
+              BorderBrush="Transparent" BorderThickness="1">
+        <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                          VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
+                          SnapsToDevicePixels="{TemplateBinding SnapsToDevicePixels}" />
+      </Border>
+      <ControlTemplate.Triggers>
+        <Trigger Property="IsMouseOver" Value="True">
+          <Setter TargetName="Chrome" Property="Opacity" Value="0.9" />
+        </Trigger>
+        <Trigger Property="IsPressed" Value="True">
+          <Setter TargetName="Chrome" Property="Opacity" Value="0.75" />
+        </Trigger>
+        <Trigger Property="IsKeyboardFocused" Value="True">
+          <Setter TargetName="Chrome" Property="BorderBrush" Value="{DynamicResource AccentTextBrush}" />
+          <Setter TargetName="Chrome" Property="BorderThickness" Value="2" />
+        </Trigger>
+        <Trigger Property="IsEnabled" Value="False">
+          <Setter Property="Cursor" Value="Arrow" />
+          <Setter TargetName="Chrome" Property="Opacity" Value="0.38" />
+        </Trigger>
+      </ControlTemplate.Triggers>
+    </ControlTemplate>
+
+    <Style x:Key="PrimaryFooterButtonStyle" TargetType="Button" BasedOn="{StaticResource FooterButtonStyle}">
+      <Style.Resources>
+        <CornerRadius x:Key="AccentButtonRadius">8</CornerRadius>
+      </Style.Resources>
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="Foreground" Value="{DynamicResource AccentTextBrush}" />
+      <Setter Property="Template" Value="{StaticResource AccentButtonTemplate}" />
+    </Style>
+
     <Style x:Key="PrimaryTransportButtonStyle" TargetType="Button" BasedOn="{StaticResource TransportButtonStyle}">
+      <Style.Resources>
+        <CornerRadius x:Key="AccentButtonRadius">24</CornerRadius>
+      </Style.Resources>
       <Setter Property="Width" Value="48" />
       <Setter Property="Height" Value="48" />
-      <Setter Property="Background" Value="{DynamicResource AccentBrush}" />
       <Setter Property="Foreground" Value="{DynamicResource AccentTextBrush}" />
-      <Setter Property="BorderBrush" Value="Transparent" />
-      <Setter Property="Template">
-        <Setter.Value>
-          <ControlTemplate TargetType="Button">
-            <Border x:Name="Chrome" Background="{TemplateBinding Background}"
-                    BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"
-                    CornerRadius="24" Padding="{TemplateBinding Padding}">
-              <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
-                                VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
-                                SnapsToDevicePixels="{TemplateBinding SnapsToDevicePixels}" />
-            </Border>
-            <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True">
-                <Setter TargetName="Chrome" Property="Opacity" Value="0.88" />
-              </Trigger>
-              <Trigger Property="IsPressed" Value="True">
-                <Setter TargetName="Chrome" Property="Opacity" Value="0.72" />
-              </Trigger>
-              <Trigger Property="IsKeyboardFocused" Value="True">
-                <Setter TargetName="Chrome" Property="BorderBrush" Value="{DynamicResource FocusRingBrush}" />
-                <Setter TargetName="Chrome" Property="BorderThickness" Value="2" />
-              </Trigger>
-            </ControlTemplate.Triggers>
-          </ControlTemplate>
-        </Setter.Value>
-      </Setter>
+      <Setter Property="Template" Value="{StaticResource AccentButtonTemplate}" />
     </Style>
 
     <Style x:Key="ToggleSwitchStyle" TargetType="CheckBox">

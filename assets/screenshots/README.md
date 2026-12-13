@@ -1,15 +1,7 @@
-# Screenshot provenance
+# QuickPreview gallery
 
-These images are captured from QuickPreview using only
-original, generated demonstration files. Document content, inventory values
-and listed folder entries are fictional. No personal photos, production
-models, private reports or personal desktop listings are included.
+The [capture tool](../../tests/GithubScreenshots/README.md) renders the actual QuickPreview controls offscreen using generated demo files. Browser content comes from each embedded viewer at its measured position. The tool does not read desktop pixels.
 
-See the [capture generator and instructions](../../tests/GithubScreenshots/README.md)
-to recreate the gallery. Captures include the complete native application
-window and use both supported themes. The 3D cover has been refreshed for
-the current window design; the other examples retain their earlier captures.
+The 13 examples cover an STL rotor, a STEP bracket and its source, an Excel workbook, a two-page PDF, a Word brief, a ZIP archive and its filtered listing, formatted JSON, a PNG landscape, two images side by side, a sample folder and Settings. The images use both Windows themes.
 
-A complete generator run also writes a manifest with dimensions, source input
-hashes and screenshot hashes. The current gallery refresh was stopped after
-the cover capture; folder and settings images have not been added yet.
+The [manifest](manifest.json) lists the dimensions, theme and SHA-256 hashes for each capture and its demo inputs. Settings has no document input. It displays the app's built-in developer links and the startup toggle.

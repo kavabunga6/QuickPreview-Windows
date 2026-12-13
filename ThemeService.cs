@@ -89,8 +89,14 @@ internal sealed class ThemeService : IDisposable
 
     private static Color GetContrastingTextColor(Color color)
     {
-        var luminance = (0.2126 * color.R + 0.7152 * color.G + 0.0722 * color.B) / 255;
-        return luminance > 0.62 ? Color.FromRgb(20, 20, 22) : Colors.White;
+        // Compare contrast ratios in linear sRGB, including mid-tone Windows accents.
+        static double Linear(byte channel)
+        {
+            var c = channel / 255d;
+            return c <= 0.04045 ? c / 12.92 : Math.Pow((c + 0.055) / 1.055, 2.4);
+        }
+        var luminance = 0.2126 * Linear(color.R) + 0.7152 * Linear(color.G) + 0.0722 * Linear(color.B);
+        return (luminance + 0.05) / 0.05 > 1.05 / (luminance + 0.05) ? Colors.Black : Colors.White;
     }
 
     private void ApplyNativeWindowTheme(Window window)

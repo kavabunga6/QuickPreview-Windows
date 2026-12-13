@@ -694,16 +694,16 @@
             <ColumnDefinition Width="*" />
             <ColumnDefinition Width="Auto" SharedSizeGroup="FooterActions" />
           </Grid.ColumnDefinitions>
-          <Button x:Name="OpenFileButton" Content="Открыть" Style="{StaticResource ToolbarButtonStyle}"
-                  Click="OpenButton_Click" VerticalAlignment="Center" HorizontalAlignment="Left" />
+          <Button x:Name="OpenFileButton" Content="Открыть" Style="{StaticResource PrimaryFooterButtonStyle}"
+                  Click="OpenButton_Click" HorizontalAlignment="Left" />
           <Button x:Name="BrowseButton" Grid.Column="1" Visibility="Collapsed" Content="Просмотреть"
-                  Style="{StaticResource ToolbarButtonStyle}" HorizontalAlignment="Center" Click="BrowseButton_Click" />
+                  Style="{StaticResource FooterButtonStyle}" HorizontalAlignment="Center" Click="BrowseButton_Click" />
           <TextBlock x:Name="ShortcutHint" Grid.Column="1" Text="Стрелки   ·   Space / Esc"
                      Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center"
                      HorizontalAlignment="Stretch" TextAlignment="Center" TextTrimming="CharacterEllipsis"
                      Margin="10,0" FontSize="11" />
-          <Button x:Name="RevealInFolderButton" Grid.Column="2" Content="Показать в папке" Style="{StaticResource ToolbarButtonStyle}"
-                  Click="RevealButton_Click" ToolTip="Показать в папке (Ctrl+Shift+E) · Скопировать путь (Ctrl+Shift+C)" VerticalAlignment="Center" HorizontalAlignment="Right" />
+          <Button x:Name="RevealInFolderButton" Grid.Column="2" Content="Показать в папке" Style="{StaticResource FooterButtonStyle}"
+                  Click="RevealButton_Click" ToolTip="Показать в папке (Ctrl+Shift+E) · Скопировать путь (Ctrl+Shift+C)" HorizontalAlignment="Right" />
         </Grid>
       </Border>
 
