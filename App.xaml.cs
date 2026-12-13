@@ -224,7 +224,7 @@ public partial class App : System.Windows.Application
                 }
                 finally
                 {
-                    if (_previewWindow.AwaitingExplorerConfirmation)
+                    if (_previewWindow.Preview.WaitingForExplorer)
                         _previewWindow.HidePreviewWithoutRestoringOriginFocus();
                 }
                 if (request == _openRequestVersion) _openRequested = false;

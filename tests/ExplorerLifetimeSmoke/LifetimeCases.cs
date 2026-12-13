@@ -47,7 +47,7 @@ internal static class LifetimeCases
             var cube=Path.Combine(child,"Cube.stl");Check((string?)Call("TryGetSelectedPath")==cube,"Real origin rebinds selected cube after folder navigation");
             Environment.SetEnvironmentVariable("WEBVIEW2_USER_DATA_FOLDER", Path.Combine(output,"profiles",Guid.NewGuid().ToString("N")));
             preview.ShowPreview(cube,activateWindow:false);await WaitModelAsync(preview);
-            var token=((CancellationTokenSource)Field("_previewCancellation").GetValue(preview)!).Token;
+            var token=preview.Preview.Token!.Value;
             var session=Field("_modelSession").GetValue(preview)!;
             Check((IntPtr)Field("_originLifetimeHook").GetValue(preview)! != IntPtr.Zero,"Real origin installs native destruction hook without App startup");
             foreground=new Window{Title="QuickPreview owned lifetime foreground fixture",Width=230,Height=120,Left=1000,Top=700};foreground.Show();
@@ -87,7 +87,7 @@ internal static class LifetimeCases
         tabs.CloseTab(tabs.Second);await Task.Delay(650);
         Check(preview.IsVisible&&Lifetime(captured)=="Alive","Actual neighboring host destruction leaves captured host and preview alive");
         var replacement=tabs.AddTab();tabs.Select(replacement);
-        var token=((CancellationTokenSource)Field("_previewCancellation").GetValue(preview)!).Token;
+        var token=preview.Preview.Token!.Value;
         tabs.CloseTab(tabs.First);await WaitAsync(()=>!preview.IsVisible,"Native fallback detects origin host closure while frame survives");
         Check(NativeTabFixture.IsWindow(tabs.Frame)&&NativeTabFixture.IsWindow(replacement),"Origin tab close leaves frame and neighboring host alive");
         Check(token.IsCancellationRequested&&Identity is null,"Origin tab close cancels request and forgets binding");
@@ -110,7 +110,7 @@ internal static class LifetimeCases
         var legacy=MakeIdentity(second.Frame,second.Frame);Check(Lifetime(legacy)=="Alive","Legacy frame-only identity remains supported");
 
         Call("ForgetOriginWindow");preview.ShowPreview(text,false);await WaitTextAsync(preview,text);
-        var literalToken=((CancellationTokenSource)Field("_previewCancellation").GetValue(preview)!).Token;
+        var literalToken=preview.Preview.Token!.Value;
         second.CloseTab(second.Second);await Task.Delay(650);
         Check(preview.IsVisible&&!literalToken.IsCancellationRequested,"Literal file preview without origin ignores unrelated window/tab destruction");
         Check(Native.GetForegroundWindow()==foreground,"Literal preview retains foreground during unrelated destruction");

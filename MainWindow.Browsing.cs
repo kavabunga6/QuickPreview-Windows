@@ -53,7 +53,7 @@ public partial class MainWindow
 
     private bool CanRetainBrowser()
     {
-        if (_idleBrowser is null || UnderMemoryPressure()) return false;
+        if (_idleBrowser is null || PreviewCaches.UnderMemoryPressure()) return false;
         try
         {
             return _idleBrowser.CoreWebView2 is { IsSuspended: true, Source: "about:blank" };
@@ -67,7 +67,7 @@ public partial class MainWindow
     private void TrimIdleResources()
     {
         _cacheIdleTimer.Stop();
-        if (IsPreviewOpenOrPending || _previewLoading || Dispatcher.HasShutdownStarted) return;
+        if (IsPreviewOpenOrPending || Preview.IsLoading || Dispatcher.HasShutdownStarted) return;
         if (!CanRetainBrowser())
         {
             ReleaseIdleResources();
@@ -82,7 +82,7 @@ public partial class MainWindow
     private void ReleaseIdleResources()
     {
         CancelIdleCleanup();
-        if (IsPreviewOpenOrPending || _previewLoading || Dispatcher.HasShutdownStarted) return;
+        if (IsPreviewOpenOrPending || Preview.IsLoading || Dispatcher.HasShutdownStarted) return;
         CleanupIdleResources(null);
     }
 
@@ -90,7 +90,7 @@ public partial class MainWindow
     {
         var browserActive = _webEnvironmentTask is not null || _browserHosts.Any(host => host.Control.Parent is not null);
         var releaseNativeMemory = RenderedPreviewCache.Shared.Bytes >= 16L * 1024 * 1024 || browserActive;
-        TrimCachesIfNeeded(idle: true);
+        PreviewCaches.Trim(idle: true);
         if (browserActive)
         {
             if (keep is null) DetachBudgetEnvironment();
@@ -106,20 +106,6 @@ public partial class MainWindow
         RecordResourceSample("idle");
     }
 
-    private static bool UnderMemoryPressure()
-    {
-        var memory = GC.GetGCMemoryInfo();
-        return memory.HighMemoryLoadThresholdBytes > 0 &&
-            memory.MemoryLoadBytes >= memory.HighMemoryLoadThresholdBytes * 0.9;
-    }
-
-    private static void TrimCachesIfNeeded(bool idle = false)
-    {
-        if (!idle && !UnderMemoryPressure()) return;
-        RenderedPreviewCache.Shared.Clear();
-        NativePayloadCache.Shared.Clear();
-    }
-
     private void ResetBrowsingSession()
     {
         _parentFolder = null;
@@ -129,13 +115,13 @@ public partial class MainWindow
 
     private void SetDisplayed(DisplayedFile? file)
     {
-        _displayed = file;
+        Preview.Displayed = file;
         OpenFileButton.IsEnabled = RevealInFolderButton.IsEnabled = file is not null;
     }
 
     private void UpdatePreviewTools()
     {
-        var ready = _displayed is not null && !_retainingImageDuringLoad;
+        var ready = Preview.Displayed is not null && !_retainingImageDuringLoad;
         RefreshFileButton.IsEnabled = ready && !IsComparingImages && !_refreshing;
         PinFileButton.IsEnabled = ready && _parentFolder is null;
         PinFileButton.Content = _pinned ? "\uE77A" : "\uE718";
@@ -166,8 +152,8 @@ public partial class MainWindow
 
     private async Task RefreshFileAsync()
     {
-        if (_refreshing || _previewLoading || !RefreshFileButton.IsEnabled || _displayed is not { } shown) return;
-        var previous = _previewCancellation;
+        if (_refreshing || Preview.IsLoading || !RefreshFileButton.IsEnabled || Preview.Displayed is not { } shown) return;
+        var previous = Preview.Token;
         var source = _sourceSelected;
         var text = SearchText;
         var horizontal = text?.HorizontalOffset ?? ImageScrollViewer.HorizontalOffset;
@@ -188,14 +174,12 @@ public partial class MainWindow
                 }
                 catch (Exception error) when (BrowserHost.IsBrowserFailure(error)) { }
             }
-            if (!ReferenceEquals(previous, _previewCancellation) || previous is not { IsCancellationRequested: false }) return;
-            RenderedPreviewCache.Shared.Invalidate(shown.Path);
-            NativePayloadCache.Shared.Invalidate(shown.Path);
+            if (previous is not { } loadingToken || !Preview.IsCurrent(loadingToken)) return;
+            PreviewCaches.Invalidate(shown.Path);
             var loading = ShowPreviewAsync(shown.Path, false, false, true, source);
-            var request = _previewCancellation;
+            var request = Preview.Token;
             await loading;
-            if (request is null || request.IsCancellationRequested || !ReferenceEquals(request, _previewCancellation)) return;
-            var token = request.Token;
+            if (request is not { } token || !Preview.IsCurrent(token)) return;
             if (source && _sourceProbeTask is { } probe) await probe;
             if (token.IsCancellationRequested) return;
             if (source && _sourceLoadTask is { } sourceTask) await sourceTask;
@@ -258,10 +242,9 @@ public partial class MainWindow
 
     private async Task BrowseSelectedAsync()
     {
-        if (_displayed is not { IsDirectory: true } parent || _parentFolder is not null ||
+        if (Preview.Displayed is not { IsDirectory: true } parent || _parentFolder is not null ||
             FolderEntriesList.SelectedItem is not FolderPreviewRow { IsDirectory: false } row ||
-            _previewCancellation is not { } operation) return;
-        var token = operation.Token;
+            Preview.Token is not { } token) return;
         try
         {
             var allowed = await FolderPreviewService.RunBoundedAsync(
@@ -287,9 +270,9 @@ public partial class MainWindow
         if (_parentFolder is not { } parent) return;
         _parentFolder = null;
         var loading = ShowPreviewAsync(parent.Directory, false, false, true);
-        var request = _previewCancellation;
+        var request = Preview.Token;
         await loading;
-        if (!ReferenceEquals(request, _previewCancellation) || _visualPreviewView != FolderView || _displayed is null) return;
+        if (request != Preview.Token || _visualPreviewView != FolderView || Preview.Displayed is null) return;
         if (parent.Filter.Length > 0)
         {
             OpenPreviewSearch();

@@ -163,7 +163,7 @@ internal static class Program
         // navigation or asynchronous load completion overwrite the last A.
         Update(workbook); await Task.Delay(20); Update(plain); await Task.Delay(20); Update(workbook);
         await ReadyAsync(workbook); await Task.Delay(300);
-        Check(Control<Grid>("SpreadsheetView").IsVisible && (string?)Field("_currentPath").GetValue(_window) == workbook && await ScriptBoolAsync("window.quickPreviewSpreadsheet.workbook.sheets.length===3"), "Rapid spreadsheet/text ABA finishes on the selected workbook.");
+        Check(Control<Grid>("SpreadsheetView").IsVisible && _window!.Preview.RequestedPath == workbook && await ScriptBoolAsync("window.quickPreviewSpreadsheet.workbook.sheets.length===3"), "Rapid spreadsheet/text ABA finishes on the selected workbook.");
         var hidden = Session()!; _window.HidePreview();
         await WaitAsync(() => _browser.CoreWebView2.IsSuspended, "Hidden spreadsheet browser suspends.");
         Check(Session() is null && IsDisposed(hidden), "Hiding preview disposes the spreadsheet session.");
@@ -201,7 +201,7 @@ internal static class Program
     private static async Task ShowAsync(string path) { _window!.ShowPreview(path, activateWindow: false); await ReadyAsync(path); }
     private static async Task ReadyAsync(string path)
     {
-        await WaitAsync(() => Session() is not null && !(bool)Field("_spreadsheetLoading").GetValue(_window)! && Control<Grid>("SpreadsheetView").IsVisible && (string?)Field("_currentPath").GetValue(_window) == path, "Spreadsheet becomes ready for " + Path.GetFileName(path));
+        await WaitAsync(() => Session() is not null && !(bool)Field("_spreadsheetLoading").GetValue(_window)! && Control<Grid>("SpreadsheetView").IsVisible && _window!.Preview.RequestedPath == path, "Spreadsheet becomes ready for " + Path.GetFileName(path));
         await ((Task)Session()!.GetType().GetProperty("Ready")!.GetValue(Session())!).WaitAsync(TimeSpan.FromSeconds(30));
         await WaitScriptAsync("!!window.quickPreviewSpreadsheet", "Spreadsheet script is ready.");
         await SettleAsync();

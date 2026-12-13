@@ -113,7 +113,7 @@ internal static class Program
         Check(!HasRow(a, "ready") && !HasRow(b, "ready"), "Canceled A and B cannot write successful timing records.");
         Check(HasRow(c, "ready") && Control<TextBlock>("DebugTimingText").Text == latestText,
             "Late callbacks preserve the latest file's timing panel.");
-        Check((string?)typeof(MainWindow).GetField("_currentPath", Methods)!.GetValue(_window) == c,
+        Check(_window!.Preview.RequestedPath == c,
             "Timing and actual preview finish on the same latest path.");
         var explorer = Row(c, "ready");
         Check(explorer.GetProperty("ExplorerToFrameMs").GetDouble() >= explorer.GetProperty("FrameMs").GetDouble() &&

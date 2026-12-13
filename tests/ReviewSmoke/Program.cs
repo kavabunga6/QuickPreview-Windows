@@ -397,6 +397,20 @@ internal static partial class Program
             file.CreateEntry("another.csv");
         }
 
+        var coordinator = window.Preview;
+        var a = coordinator.Begin(first, hidden: true, activateWindow: false, confirmExplorer: true);
+        Check(!coordinator.Confirm(first), "Cannot confirm a preview still loading");
+        var pendingToken = coordinator.Begin(second, hidden: true, activateWindow: false, confirmExplorer: true);
+        var latest = coordinator.Begin(first, hidden: true, activateWindow: false, confirmExplorer: true);
+        Check(a.IsCancellationRequested && pendingToken.IsCancellationRequested && !coordinator.Finish(a) &&
+            coordinator.IsLoading, "A stale completion cannot finish a different request for the same path");
+        Check(!coordinator.Finish(latest) && !coordinator.IsLoading && !coordinator.TryPresent() &&
+            !coordinator.Confirm(second) && coordinator.Confirm(first) && !coordinator.Confirm(first),
+            "Only the latest prepared selection may be confirmed, once");
+        coordinator.Close();
+        Check(latest.IsCancellationRequested && coordinator.RequestedPath is null &&
+            !coordinator.PresentationPending, "Close cancels the last selection");
+
         await PreviewRoutingChecks.CheckAsync(fixtures, path => Prepare(path), View,
             () => Element<TextBox>("PreviewText").Text, Check);
 
@@ -494,11 +508,10 @@ internal static partial class Program
         Invoke("HandleToolShortcut", Key.P, ModifierKeys.Control, null, false);
         Invoke("HandleToolShortcut", Key.P, ModifierKeys.Control, null, true);
         Invoke("UpdatePreviewFromExplorer", second);
-        Check((string?)Field("_currentPath").GetValue(window) == first, "A pinned preview ignores selection changes");
+        Check(window.Preview.RequestedPath == first, "A pinned preview ignores selection changes");
         Invoke("TogglePin");
         var oldBitmap = Element<Image>("PreviewImage").Source;
         Invoke("SetImageZoom", 2d, null);
-        Field("_previewLoading").SetValue(window, false);
         WriteImage(first, Colors.Olive);
         await (Task)Invoke("RefreshFileAsync")!;
         Check((double)Field("_imageZoom").GetValue(window)! == 2 &&
@@ -510,13 +523,11 @@ internal static partial class Program
             requests.Add(command);
             return null;
         }));
-        Field("_currentPath").SetValue(window, second);
-        Field("_retainingImageDuringLoad").SetValue(window, true);
+        window.Preview.Begin(second, hidden: true, activateWindow: false, confirmExplorer: true);
         Invoke("OpenCurrent");
         Check(requests.Count == 1 && requests[0].FileName == first, "Open uses the displayed A while B is pending");
         await Prepare(first);
-        Field("_currentPath").SetValue(window, second);
-        Field("_retainingImageDuringLoad").SetValue(window, true);
+        window.Preview.Begin(second, hidden: true, activateWindow: false, confirmExplorer: true);
         Invoke("RevealCurrent");
         Check(requests.Count == 2 && requests[1].Arguments.Contains(first), "Reveal targets displayed A");
         await Prepare(first);
@@ -549,7 +560,7 @@ internal static partial class Program
         Check(rect == new Rect(-1600, -600, 1600, 1200), "Per-monitor conversion preserves negative coordinates");
         await Prepare(first);
         var tiny = (BitmapSource)Element<Image>("PreviewImage").Source;
-        Field("_presentationPending").SetValue(window, false);
+        Check(window.Preview.Confirm(first), "Confirm only the prepared image before measuring its fit");
         Field("_preparedBounds").SetValue(window, null);
         Invoke("ResetWindowSizingSession");
         Invoke("FitWindowToImage", tiny);
@@ -580,7 +591,6 @@ internal static partial class Program
         CheckAccentButtons();
         await Prepare(text);
         var firstFile = Element<TextBox>("PreviewText");
-        Field("_previewLoading").SetValue(window, false);
         File.WriteAllText(text, "Revised log");
         await (Task)Invoke("RefreshFileAsync")!;
         Check(firstFile.Text == "Revised log", "F5 reopens a saved text file");
@@ -657,7 +667,6 @@ internal static partial class Program
             "Camera follows the installed Explorer thumbnail provider");
         var before = await browser.CoreWebView2.ExecuteScriptAsync("(()=>{const q=window.quickPreviewModel;document.getElementById('viewport').dispatchEvent(new Event('pointerdown')); const c=q.viewer.GetViewer().GetCamera().Clone(); c.eye.x+=2; q.viewer.GetViewer().SetCamera(c);return q.captureCamera();})()");
         Check(before.Length > 10, "Manually moved model camera is serializable");
-        Field("_previewLoading").SetValue(window, false);
         await (Task)Invoke("RefreshFileAsync")!;
         var after = await browser.CoreWebView2.ExecuteScriptAsync("window.quickPreviewModel.captureCamera()");
         Check(before == after, $"F5 restores model camera. Before {before} after {after}");
@@ -676,7 +685,6 @@ internal static partial class Program
         {
             await StlOrientation.CheckAsync(fixtures, browser.CoreWebView2, path => Prepare(path), () =>
             {
-                Field("_previewLoading").SetValue(window, false);
                 return (Task)Invoke("RefreshFileAsync")!;
             }, Check);
         }
@@ -900,11 +908,7 @@ internal static partial class Program
             "A failed browser is replaced before the next request");
     }
 
-    private static string? Displayed()
-    {
-        var file = Field("_displayed").GetValue(window);
-        return (string?)file?.GetType().GetProperty("Path")!.GetValue(file);
-    }
+    private static string? Displayed() => window.Preview.Displayed?.Path;
 
     private static string? View() => (Field("_visualPreviewView").GetValue(window) as FrameworkElement)?.Name;
 

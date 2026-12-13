@@ -167,7 +167,7 @@ internal static class Program
         await WaitAsync(() => Control<TextBlock>("FileNameText").Text == Path.GetFileName(paths[7]) &&
             Control<Grid>("ImageView").IsVisible && Source().PixelWidth == 3000 && Source().PixelHeight == 4000, "final rapid image");
         await SettleAsync();
-        Check((string?)Field("_currentPath") == paths[7] && (bool)Field("_imageFitMode")! &&
+        Check(_window!.Preview.RequestedPath == paths[7] && (bool)Field("_imageFitMode")! &&
             handle == new WindowInteropHelper(_window).Handle,
             "Rapid arrows retain the final oriented full image in the same fitted native window.");
     }

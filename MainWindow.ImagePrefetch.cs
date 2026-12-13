@@ -8,14 +8,9 @@ public partial class MainWindow
     private CancellationTokenSource? _imagePrefetchCancellation;
     private string? _prefetchTarget;
     private Task<RenderedPreview?>? _prefetchDecode;
-    private long? _prefetchRequestInterval;
 
     private void SelectPrefetchTarget(string path)
     {
-        // ShouldCoalescePreview will replace _lastNavigationAt with this
-        // request's start. Measure gestures here, not the gap between decodes.
-        _prefetchRequestInterval = _lastNavigationAt is { } previous
-            ? Environment.TickCount64 - previous : null;
         if (_prefetchDecode is { IsCompleted: false } &&
             string.Equals(path, _prefetchTarget, StringComparison.OrdinalIgnoreCase)) return;
         CancelImagePrefetch();
@@ -96,8 +91,8 @@ public partial class MainWindow
 
     private void ScheduleImagePrefetch(string path, string kind)
     {
-        if (!string.Equals(path, _currentPath, StringComparison.OrdinalIgnoreCase) ||
-            _previewCancellation is not { IsCancellationRequested: false }) return;
+        if (!string.Equals(path, Preview.RequestedPath, StringComparison.OrdinalIgnoreCase) ||
+            Preview.Token is not { IsCancellationRequested: false }) return;
         CancelImagePrefetch();
         if (!_prefetchPolicyInitialized)
         {
@@ -141,8 +136,7 @@ public partial class MainWindow
             // query Shell/Explorer to predict order; learn the observed stride.
             var priorStride = _prefetchStride;
             _prefetchStride = null;
-            var elapsed = _lastNavigationAt is { } start ? Environment.TickCount64 - start : 0;
-            await Task.Delay(PrefetchDelayMs(_prefetchRequestInterval, elapsed, priorStride.HasValue), token);
+            await Task.Delay(PrefetchDelayMs(Preview.NavigationInterval, Preview.ElapsedSinceNavigation, priorStride.HasValue), token);
             token.ThrowIfCancellationRequested();
             if (!CanPrefetch(current)) return;
             var directory = Path.GetDirectoryName(current)!;
@@ -190,8 +184,8 @@ public partial class MainWindow
     }
 
     private bool CanPrefetch(string current) => IsFollowingSelection && IsVisible && WindowState != WindowState.Minimized &&
-        !_sourceSelected && ImageView.IsVisible && !_previewLoading &&
-        string.Equals(_currentPath, current, StringComparison.OrdinalIgnoreCase);
+        !_sourceSelected && ImageView.IsVisible && !Preview.IsLoading &&
+        string.Equals(Preview.RequestedPath, current, StringComparison.OrdinalIgnoreCase);
 
     private static bool IsJpegPrefetchCandidate(string path) =>
         Path.GetExtension(path).ToLowerInvariant() is ".jpg" or ".jpeg" or ".jpe" or ".jfif";

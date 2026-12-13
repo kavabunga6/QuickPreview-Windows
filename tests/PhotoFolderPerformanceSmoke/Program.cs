@@ -161,7 +161,7 @@ internal static class Program
         var invokeCompletedMs = probe.ElapsedMs;
         var visible = await probe.Ready.Task.WaitAsync(TimeSpan.FromSeconds(30));
         var bitmap = (BitmapSource)image.Source; ValidateBitmap(bitmap);
-        Check((string?)typeof(MainWindow).GetField("_currentPath", Methods)!.GetValue(_window) == path, "Visible frame matches the latest requested path.");
+        Check(_window!.Preview.RequestedPath == path, "Visible frame matches the latest requested path.");
         if (explorer is not null)
         {
             explorer.AssertPreviewState();

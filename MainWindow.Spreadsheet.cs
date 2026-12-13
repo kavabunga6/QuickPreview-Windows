@@ -39,7 +39,7 @@ public partial class MainWindow
         }
         finally
         {
-            if (_previewCancellation?.Token == token) _spreadsheetLoading = false;
+            if (Preview.Token == token) _spreadsheetLoading = false;
             QueueBrowserResourceUpdate();
         }
     }

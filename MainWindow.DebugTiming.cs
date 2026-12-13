@@ -127,7 +127,7 @@ public partial class MainWindow
     internal bool DebugNoteExplorerSelection(string path, long stopwatchTimestamp)
     {
         var now = Stopwatch.GetTimestamp();
-        if (string.IsNullOrWhiteSpace(path) || string.Equals(path, _currentPath, StringComparison.OrdinalIgnoreCase) ||
+        if (string.IsNullOrWhiteSpace(path) || string.Equals(path, Preview.RequestedPath, StringComparison.OrdinalIgnoreCase) ||
             stopwatchTimestamp <= 0 || stopwatchTimestamp > now || DebugMilliseconds(stopwatchTimestamp, now) > 30000) return false;
         _debugPendingExplorerPath = path;
         _debugPendingExplorerAt = stopwatchTimestamp;
@@ -183,10 +183,7 @@ public partial class MainWindow
 
     private bool DebugTimingIsCurrent(DebugPreviewTiming timing)
     {
-        if (!ReferenceEquals(timing, _debugPreviewTiming) || timing.Token.IsCancellationRequested ||
-            !string.Equals(timing.Path, _currentPath, StringComparison.OrdinalIgnoreCase)) return false;
-        try { return _previewCancellation?.Token == timing.Token; }
-        catch (ObjectDisposedException) { return false; }
+        return ReferenceEquals(timing, _debugPreviewTiming) && Preview.IsCurrent(timing.Token);
     }
 
     private void DebugTimingTimerTick(object? sender, EventArgs e)

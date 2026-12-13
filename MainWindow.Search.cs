@@ -167,7 +167,7 @@ public partial class MainWindow
 
     private void CopyPreview(bool pathOnly)
     {
-        if (_displayed is not { } file) return;
+        if (Preview.Displayed is not { } file) return;
         try
         {
             if (pathOnly) _copyText(file.Path);

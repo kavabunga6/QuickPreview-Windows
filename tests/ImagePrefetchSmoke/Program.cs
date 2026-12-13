@@ -200,7 +200,7 @@ internal static class Program
         // cancellation rather than adoption of the matching in-flight decode.
         Invoke("UpdatePreviewFromExplorer", files[2]);
         Check(canceledBySelection.IsCancellationRequested, "A different selection cancels speculative work before preparing its own preview.");
-        await WaitAsync(() => CurrentPath() == files[2] && Control<TextBlock>("FileNameText").Text == Path.GetFileName(files[2]) && !(bool)Field("_previewLoading")!, "latest photo");
+        await WaitAsync(() => CurrentPath() == files[2] && Control<TextBlock>("FileNameText").Text == Path.GetFileName(files[2]) && !_window!.Preview.IsLoading, "latest photo");
         var pendingForLatest = (CancellationTokenSource?)Field("_imagePrefetchCancellation");
         Check(pendingForLatest is not null, "The latest displayed photo owns its own independent pending speculation.");
         var canceledByHide = pendingForLatest!.Token;
@@ -223,7 +223,7 @@ internal static class Program
         if (first) await ((Task)Invoke("ShowPreviewAsync", path, true, false, false, false)!).WaitAsync(TimeSpan.FromSeconds(15));
         else Invoke("UpdatePreviewFromExplorer", path);
         await WaitAsync(() => CurrentPath() == path && Control<TextBlock>("FileNameText").Text == Path.GetFileName(path) &&
-            Control<Grid>("ImageView").IsVisible && SourceOrNull() is not null && !(bool)Field("_previewLoading")!, "selected photo");
+            Control<Grid>("ImageView").IsVisible && SourceOrNull() is not null && !_window!.Preview.IsLoading, "selected photo");
     }
     private static async Task<object?> LoadAsync(string path, bool prefetch = false)
     {
@@ -234,7 +234,7 @@ internal static class Program
     private static object? Static(Type type, string method, params object?[] values) => type.GetMethod(method, Methods)!.Invoke(null, values);
     private static object? Field(string name) => typeof(MainWindow).GetField(name, Methods)!.GetValue(_window);
     private static T Control<T>(string name) where T : FrameworkElement => (T)_window!.FindName(name);
-    private static string? CurrentPath() => (string?)Field("_currentPath");
+    private static string? CurrentPath() => _window!.Preview.RequestedPath;
     private static BitmapSource? SourceOrNull() => Control<Image>("PreviewImage").Source as BitmapSource;
     private static BitmapSource Source() => SourceOrNull() ?? throw new InvalidOperationException("No displayed source.");
     private static BitmapSource Bitmap(object preview) => (BitmapSource)preview.GetType().GetProperty("Image")!.GetValue(preview)!;

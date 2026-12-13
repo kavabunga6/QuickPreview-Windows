@@ -161,7 +161,7 @@ internal static class Program
         Check(latest.Fits, "Rapid 20ms portrait/landscape ABA updates finish with a fitted final image.");
         Check(SameSize(latest.Logical, manual), "Rapid updates retain the manual normal-photo frame for the final normal photograph.");
         await Task.Delay(250);
-        Check((string?)Field("_currentPath") == landscape.Path, "Obsolete work cannot replace the final selected path.");
+        Check(_window!.Preview.RequestedPath == landscape.Path, "Obsolete work cannot replace the final selected path.");
         AssertOriginal(landscape); AssertWindowAlive(handle); AssertFits("The final rapid-update image stays fitted after old callbacks settle.");
         Check(_hides == 0 && _shows == 0 && _visibilityDrops == 0, "Image navigation never hides/shows or recreates the preview window.");
 
@@ -291,7 +291,7 @@ internal static class Program
         private void Render(object? sender, EventArgs e)
         {
             if (_window is not { IsVisible: true } || !Native.IsWindowVisible(Handle()) ||
-                (string?)Field("_currentPath") != _fixture.Path || !Control<Grid>("ImageView").IsVisible ||
+                _window!.Preview.RequestedPath != _fixture.Path || !Control<Grid>("ImageView").IsVisible ||
                 Control<Image>("PreviewImage").Source is not BitmapSource image ||
                 image.PixelWidth != _fixture.Width || image.PixelHeight != _fixture.Height) return;
             var displayed = Control<Image>("PreviewImage"); var viewport = Control<ScrollViewer>("ImageScrollViewer");

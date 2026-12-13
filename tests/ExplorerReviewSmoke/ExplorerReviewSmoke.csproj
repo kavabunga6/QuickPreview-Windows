@@ -3,18 +3,11 @@
     <OutputType>Exe</OutputType>
     <TargetFramework>net6.0-windows10.0.17763.0</TargetFramework>
     <UseWPF>true</UseWPF>
+    <PlatformTarget>x64</PlatformTarget>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4078.44" />
-    <Compile Include="../../ExplorerStaWorker.cs" Link="ExplorerStaWorker.cs" />
-    <Compile Include="../../ExplorerSelectionService.cs" Link="ExplorerSelectionService.cs" />
-    <Compile Include="../../ExplorerOriginIdentity.cs" Link="ExplorerOriginIdentity.cs" />
-    <Compile Include="../../ExplorerHookRetry.cs" Link="ExplorerHookRetry.cs" />
-    <Compile Include="../../ExplorerGridLayout.cs" Link="ExplorerGridLayout.cs" />
-    <Compile Include="../../ExplorerKeyRouting.cs" Link="ExplorerKeyRouting.cs" />
-    <Compile Include="../../ExplorerNavigationQueue.cs" Link="ExplorerNavigationQueue.cs" />
-    <Compile Include="../../OpeningSelectionSignals.cs" Link="OpeningSelectionSignals.cs" />
+    <ProjectReference Include="../../QuickPreview.csproj" />
   </ItemGroup>
 </Project>

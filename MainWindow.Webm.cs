@@ -33,7 +33,7 @@ public partial class MainWindow
         }
         finally
         {
-            if (_previewCancellation?.Token == token) _webmLoading = false;
+            if (Preview.Token == token) _webmLoading = false;
             QueueBrowserResourceUpdate();
         }
     }

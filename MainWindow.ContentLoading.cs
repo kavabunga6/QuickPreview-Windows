@@ -26,7 +26,7 @@ public partial class MainWindow
     {
         var listing = await FolderPreviewService.LoadAsync(path, token);
         token.ThrowIfCancellationRequested();
-        if (!string.Equals(_currentPath, path, StringComparison.OrdinalIgnoreCase)) return;
+        if (!string.Equals(Preview.RequestedPath, path, StringComparison.OrdinalIgnoreCase)) return;
         // Plain metadata only: no full paths, commands, Shell icons or thumbnails.
         FolderEntriesList.ItemsSource = listing.Entries.Select(entry => new FolderPreviewRow(
             entry.Name, entry.IsDirectory ? "Папка" : "Файл",

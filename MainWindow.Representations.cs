@@ -16,7 +16,7 @@ public partial class MainWindow
 
     private async Task ConfigureRepresentationsAsync(string path, CancellationToken token, bool preferSource)
     {
-        if (_currentPathIsDirectory || !SourcePreviewService.IsCandidate(path)) return;
+        if (Preview.IsDirectory || !SourcePreviewService.IsCandidate(path)) return;
         var generation = _representationGeneration;
         // Optional source probing is independent of the primary preview. A late
         // reply from a previous file must never enable or switch this one's tabs.
@@ -29,7 +29,7 @@ public partial class MainWindow
             return;
         }
         if (!available || token.IsCancellationRequested || generation != _representationGeneration ||
-            !string.Equals(_currentPath, path, StringComparison.OrdinalIgnoreCase)) return;
+            !string.Equals(Preview.RequestedPath, path, StringComparison.OrdinalIgnoreCase)) return;
         _hasSourcePreview = true;
         RepresentationBar.IsEnabled = true;
         if (preferSource) PreviewTabs.SelectedIndex = 1;
@@ -62,9 +62,9 @@ public partial class MainWindow
         if (_sourceSelected) SizeOrdinaryWindow();
         ApplyRepresentationVisibility();
         if (_sourceSelected && !_sourceLoaded && _sourceLoadTask is null &&
-            _currentPath is { } path && _previewCancellation is { } cancellation)
+            Preview.RequestedPath is { } path && Preview.Token is { } token)
         {
-            var loading = LoadSourcePreviewAsync(path, cancellation.Token, _representationGeneration);
+            var loading = LoadSourcePreviewAsync(path, token, _representationGeneration);
             _sourceLoadTask = loading.IsCompleted ? null : loading;
         }
     }

@@ -233,12 +233,12 @@ internal static class Program
             }
             await Task.Delay(20);
         }
-        throw new TimeoutException($"Latest content {expected.Path}; header={Control<TextBlock>(window, "FileNameText").Text}; current={Value(window, "_currentPath")}");
+        throw new TimeoutException($"Latest content {expected.Path}; header={Control<TextBlock>(window, "FileNameText").Text}; current={window.Preview.RequestedPath}");
     }
 
     private static async Task<string?> ContentFingerprintAsync(MainWindow window, FixtureFile expected)
     {
-        if (!string.Equals((string?)Value(window, "_currentPath"), expected.Path, StringComparison.OrdinalIgnoreCase) ||
+        if (!string.Equals(window.Preview.RequestedPath, expected.Path, StringComparison.OrdinalIgnoreCase) ||
             Control<TextBlock>(window, "FileNameText").Text != Path.GetFileName(expected.Path)) return null;
         if (expected.ArchiveSentinel is { } sentinel)
         {

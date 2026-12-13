@@ -97,8 +97,8 @@ public partial class MainWindow
                 }
                 var affected = BrowserWorkNeeded(host);
                 host.Reset();
-                if (affected && ((!_previewLoading && IsVisible) ||
-                    (AwaitingExplorerConfirmation && _displayed is not null)) && ReferenceEquals(host.View, _visualPreviewView))
+                if (affected && ((!Preview.IsLoading && IsVisible) ||
+                    (Preview.WaitingForExplorer && Preview.Displayed is not null)) && ReferenceEquals(host.View, _visualPreviewView))
                     ShowError("Встроенный просмотрщик завершил работу. Нажмите F5 для повторной загрузки.");
             }));
         };

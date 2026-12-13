@@ -5,8 +5,6 @@ namespace QuickPreview;
 
 public partial class MainWindow
 {
-    internal bool AwaitingExplorerConfirmation { get; private set; }
-
     internal Task PrepareExplorerPreviewAsync(ExplorerSelection files)
     {
         _navigationEpoch++;
@@ -16,16 +14,11 @@ public partial class MainWindow
 
     internal bool PresentExplorerPreview(ExplorerSelection files)
     {
-        if (!AwaitingExplorerConfirmation || _previewCancellation is not { IsCancellationRequested: false } ||
-            _visualPreviewView is null || _visualPreviewView == LoadingView ||
-            !string.Equals(files.Path, _currentPath, StringComparison.OrdinalIgnoreCase)) return false;
-        _presentationPending = false;
-        AwaitingExplorerConfirmation = false;
-        _previewLoading = false;
+        if (_visualPreviewView is null || _visualPreviewView == LoadingView ||
+            !Preview.Confirm(files.Path) || Preview.Token is not { } token) return false;
         LoadingView.Opacity = 0;
-        var request = _previewCancellation;
-        BringPreviewToFront(_activatePreparedPreview);
-        if (!IsVisible || !ReferenceEquals(request, _previewCancellation) || request.IsCancellationRequested) return false;
+        BringPreviewToFront(Preview.ActivateWindow);
+        if (!IsVisible || !Preview.IsCurrent(token)) return false;
         if (_visualPreviewView != ErrorView) _media.StartPending();
         DebugCompletePreview(failed: _visualPreviewView == ErrorView);
         KeepAboveOriginExplorer();

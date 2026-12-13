@@ -35,7 +35,7 @@ public partial class MainWindow
         try { artwork = await IsolatedPreviewWorker.TryGetThumbnailAsync(path, 512, token); }
         catch (OperationCanceledException) { return; }
         if (token.IsCancellationRequested || !_media.IsAudio || artwork is null ||
-            !string.Equals(_currentPath, path, StringComparison.OrdinalIgnoreCase)) return;
+            !string.Equals(Preview.RequestedPath, path, StringComparison.OrdinalIgnoreCase)) return;
 
         AudioArtworkBorder.Background = new ImageBrush(artwork)
         {
@@ -63,7 +63,7 @@ public partial class MainWindow
         if (!_media.IsActive) return;
         UpdateMediaPosition();
         ShowOnly(_media.IsAudio ? AudioView : VideoView);
-        if (!AwaitingExplorerConfirmation) _media.StartPending();
+        if (!Preview.WaitingForExplorer) _media.StartPending();
     }
 
     private void StopMedia()

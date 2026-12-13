@@ -20,7 +20,11 @@
     <RustWorkerPath Condition="'$(RustWorkerPath)' == ''">$(MSBuildProjectDirectory)\native\image-worker-rust\target\release\quickpreview-image-worker.exe</RustWorkerPath>
   </PropertyGroup>
   <ItemGroup>
-    <InternalsVisibleTo Include="ReviewSmoke" />
+    <InternalsVisibleTo Include="ContentSmoke;DebugTimingSmoke;DocumentSmoke;ExplorerLifetimeSmoke;ExplorerReviewSmoke" />
+    <InternalsVisibleTo Include="ExplorerSmoke;GraphicsSmoke;ImageNavigationSmoke;ImagePrefetchSmoke;ImageQualitySmoke" />
+    <InternalsVisibleTo Include="ModelBudgetSmoke;ModelSmoke;NativeContentSmoke;NativePdfSmoke;OfficeSmoke" />
+    <InternalsVisibleTo Include="PhotoFolderPerformanceSmoke;PhotoSwapSmoke;RapidSelectionSmoke;ReaderRegressionSmoke;ResourceLifecycleSmoke" />
+    <InternalsVisibleTo Include="ReviewSmoke;SelectionLatencySmoke;SpreadsheetSmoke;TechnicalSmoke" />
     <Resource Include="assets\quickpreview.ico" />
     <Resource Include="assets\quickpreview-tray.ico" />
     <Resource Include="assets\quickpreview-128.png" />

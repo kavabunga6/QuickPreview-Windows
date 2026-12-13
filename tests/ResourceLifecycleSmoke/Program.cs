@@ -137,7 +137,7 @@ internal static class Program
         // before either browser-specific loading flag has been set.
         Method("UpdatePreviewFromExplorer").Invoke(_window, new object[] { step });
         var delayedToken = CurrentToken;
-        Check(Flag("_previewLoading") && !Flag("_modelLoading") && Session() is null, "New selection is still in the pre-parser coalescing delay.");
+        Check(_window!.Preview.IsLoading && !Flag("_modelLoading") && Session() is null, "New selection is still in the pre-parser coalescing delay.");
         _window.WindowState = WindowState.Minimized;
         Check(delayedToken.IsCancellationRequested, "Immediate minimize cancels the coalescing request.");
         await Task.Delay(180);
@@ -179,7 +179,7 @@ internal static class Program
     {
         await WaitAsync(() => Session() is { } session && Ready(session).IsCompleted, "Model reaches Ready", 8000);
         await Ready(Session()!);
-        await WaitAsync(() => !Flag("_previewLoading") && !Flag("_modelLoading"), "Model loading flags clear after Ready");
+        await WaitAsync(() => !_window!.Preview.IsLoading && !Flag("_modelLoading"), "Model loading flags clear after Ready");
     }
 
     private static async Task WaitAsync(Func<bool> condition, string description, int timeout = 4000)
@@ -204,12 +204,12 @@ internal static class Program
     private static TabControl Tabs => Control<TabControl>("PreviewTabs");
     private static object? Session() => Field("_modelSession").GetValue(_window);
     private static Task Ready(object session) => (Task)session.GetType().GetProperty("Ready")!.GetValue(session)!;
-    private static CancellationToken CurrentToken => ((CancellationTokenSource)Field("_previewCancellation").GetValue(_window)!).Token;
+    private static CancellationToken CurrentToken => _window!.Preview.Token!.Value;
     private static bool Flag(string name) => (bool)Field(name).GetValue(_window)!;
     private static FieldInfo Field(string name) => typeof(MainWindow).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic) ?? throw new MissingFieldException(name);
     private static MethodInfo Method(string name) => typeof(MainWindow).GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic) ?? throw new MissingMethodException(name);
     private static T Control<T>(string name) where T : class => (T)_window!.FindName(name);
-    private static string State() => _window is null ? "no window" : $"visible={_window.IsVisible},state={_window.WindowState},previewLoading={Flag("_previewLoading")},modelLoading={Flag("_modelLoading")},session={Session() is not null},source={_model?.CoreWebView2?.Source}";
+    private static string State() => _window is null ? "no window" : $"visible={_window.IsVisible},state={_window.WindowState},previewLoading={_window!.Preview.IsLoading},modelLoading={Flag("_modelLoading")},session={Session() is not null},source={_model?.CoreWebView2?.Source}";
 
     private static void CheckDecoderJob()
     {

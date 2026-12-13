@@ -136,7 +136,7 @@ internal static class Program
         if (failure is not null) throw failure;
     }
 
-    private static string? CurrentPath(MainWindow window) => (string?)typeof(MainWindow).GetField("_currentPath", Methods)!.GetValue(window);
+    private static string? CurrentPath(MainWindow window) => window.Preview.RequestedPath;
     private static IntPtr Key(Type type, object hook, uint key, bool down)
     {
         var buffer = Marshal.AllocHGlobal(Marshal.SizeOf<KeyboardData>());
@@ -221,26 +221,23 @@ internal static class Program
 
     private static void VerifyNavigationDebounce(MainWindow window)
     {
-        var cacheType = typeof(App).Assembly.GetType("QuickPreview.RenderedPreviewCache", true)!;
-        cacheType.GetMethod("Clear", Methods)!.Invoke(cacheType.GetField("Shared", Methods)!.GetValue(null), null);
-        var method = typeof(MainWindow).GetMethod("ShouldCoalescePreview", Methods)!;
-        var last = typeof(MainWindow).GetField("_lastNavigationAt", Methods)!;
+        PreviewCaches.Trim(idle: true);
+        var preview = window.Preview;
+        long now = 0;
         foreach (var extension in new[] { "png", "jpg", "pdf", "zip", "7z", "step", "3mf", "obj", "xlsx", "docx", "txt", "svg" })
         {
             var path = Path.Combine(Output, "synthetic-selection." + extension);
-            last.SetValue(window, Environment.TickCount64 - 1000);
-            Check(!(bool)method.Invoke(window, new object[] { path, true })!,
+            now += 1000;
+            Check(!preview.ShouldCoalesce(path, true, now),
                 $"An isolated {extension} selection starts without a parser-repeat delay.");
-            Check((bool)method.Invoke(window, new object[] { path, true })!,
+            Check(preview.ShouldCoalesce(path, true, now + 1),
                 $"A rapid repeated {extension} request still coalesces before starting another parser.");
         }
-        last.SetValue(window, Environment.TickCount64);
-        Check(!(bool)method.Invoke(window, new object[] { Path.Combine(Output, "initial.pdf"), false })!,
-            "A first opening never inherits the preceding navigation's repeat delay.");
-        Check(last.GetValue(window) is null, "A first opening resets the navigation burst history.");
-        last.SetValue(window, Environment.TickCount64);
+        var initial = Path.Combine(Output, "initial.pdf");
+        Check(!preview.ShouldCoalesce(initial, false, now + 2), "First opening ignores the previous burst");
+        Check(!preview.ShouldCoalesce(initial, true, now + 3), "First opening resets burst history");
         window.HidePreview();
-        Check(last.GetValue(window) is null, "Hiding ends the adaptive navigation burst session.");
+        Check(!preview.ShouldCoalesce(initial, true, now + 4), "Hiding ends the adaptive navigation burst session.");
     }
 
     private static void Reset(App app)

@@ -72,7 +72,7 @@ public partial class MainWindow
         FirstImageColumn.Width = mode == 2 ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
         SecondImageColumn.Width = mode == 1 ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
         CompareModeButton.Content = mode switch { 0 => "A/B", 1 => "B", _ => "Рядом" };
-        if (_currentPath is { } primary && _secondPath is { } secondary)
+        if (Preview.RequestedPath is { } primary && _secondPath is { } secondary)
         {
             var target = mode == 2 ? secondary : primary;
             FileNameText.Text = mode == 0 ? $"{Path.GetFileName(primary)}   /   {Path.GetFileName(secondary)}" : Path.GetFileName(target);

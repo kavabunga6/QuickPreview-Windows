@@ -17,7 +17,7 @@ public partial class MainWindow
     private void CommitPendingImageHeader(bool failed = false)
     {
         if (!_retainingImageDuringLoad) return;
-        if (_currentPath is { } path)
+        if (Preview.RequestedPath is { } path)
         {
             if (string.Equals(path, _pendingImageHeaderPath, StringComparison.OrdinalIgnoreCase) &&
                 _pendingImagePathInfo is { } info)

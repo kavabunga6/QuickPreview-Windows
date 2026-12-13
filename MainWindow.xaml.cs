@@ -33,19 +33,14 @@ public partial class MainWindow : Window
     };
 
     private readonly List<string> _navigationPaths = new();
-    // Current request can be ahead of the visible frame during a retained photo swap.
-    private string? _currentPath;
-    private sealed record DisplayedFile(string Path, bool IsDirectory);
-    private DisplayedFile? _displayed;
+    internal PreviewCoordinator Preview { get; } = new();
     private Func<ProcessStartInfo, Process?> _launch = Process.Start;
-    private bool _currentPathIsDirectory;
     private int _navigationIndex = -1;
     private bool _pdfWebViewConfigured;
     private Task<CoreWebView2Environment>? _webEnvironmentTask;
     private ModelPreviewSession? _modelSession;
     private IPdfPreviewDocument? _nativePdf;
     private uint _pdfPageIndex;
-    private CancellationTokenSource? _previewCancellation;
     private Task _navigationTail = Task.CompletedTask;
     private int _navigationEpoch;
     private double _imageNaturalWidth;
@@ -53,10 +48,8 @@ public partial class MainWindow : Window
     private double _imageZoom = 1;
     private bool _imageFitMode = true;
     private bool _imagePanning;
-    private bool _presentationPending;
     private UIElement? _preparingBrowserView;
-    private bool _activatePreparedPreview;
-    internal bool IsPreviewOpenOrPending => IsVisible || _presentationPending;
+    internal bool IsPreviewOpenOrPending => IsVisible || Preview.PresentationPending;
     private System.Windows.Point _imagePanStart;
     private double _imagePanHorizontalOffset;
     private double _imagePanVerticalOffset;
@@ -74,7 +67,7 @@ public partial class MainWindow : Window
         InitializePreviewResourcePolicy();
         StateChanged += (_, _) =>
         {
-            if (IsVisible && !_previewLoading && _visualPreviewView is { } view)
+            if (IsVisible && !Preview.IsLoading && _visualPreviewView is { } view)
                 SizePresentedView(view);
         };
         InitializePreviewTools();
@@ -89,43 +82,34 @@ public partial class MainWindow : Window
 
     internal void UpdatePreviewFromExplorer(string path)
     {
-        if (!IsFollowingSelection || (string.Equals(_currentPath, path, StringComparison.OrdinalIgnoreCase) && !IsComparingImages)) return;
+        if (!IsFollowingSelection || (string.Equals(Preview.RequestedPath, path, StringComparison.OrdinalIgnoreCase) && !IsComparingImages)) return;
         _ = ShowPreviewAsync(path, rebuildNavigation: false, activateWindow: false, preserveWindow: IsVisible);
     }
 
     private Task ShowPreviewAsync(string path, bool rebuildNavigation, bool activateWindow = true,
         bool preserveWindow = false, bool preferSource = false) =>
         LoadRequestAsync(path, rebuildNavigation, activateWindow, preserveWindow, preferSource, null,
-            confirmExplorer: preserveWindow && AwaitingExplorerConfirmation);
+            confirmExplorer: preserveWindow && Preview.WaitingForExplorer);
 
     private async Task LoadRequestAsync(string path, bool rebuildNavigation, bool activateWindow,
         bool preserveWindow, bool preferSource, string? comparisonPath, bool confirmExplorer = false)
     {
-        AwaitingExplorerConfirmation = confirmExplorer;
         _media.CancelPending();
         SelectPrefetchTarget(path);
         ClosePreviewSearch();
         if (rebuildNavigation) ResetBrowsingSession();
         ResetComparison();
         CancelIdleCleanup();
-        TrimCachesIfNeeded();
+        PreviewCaches.Trim();
         var retainImage = preserveWindow && IsVisible && ImageView.IsVisible &&
             PreviewImage.Source is not null && !_sourceSelected && IsOrdinaryRasterPreview(path);
         if (!retainImage) SetDisplayed(null);
         PinFileButton.IsEnabled = false;
         RefreshFileButton.IsEnabled = false;
-        _previewCancellation?.Cancel();
-        _previewCancellation?.Dispose();
-        _previewCancellation = new CancellationTokenSource();
-        var token = _previewCancellation.Token;
+        var token = Preview.Begin(path, !IsVisible, activateWindow, confirmExplorer);
+        if (!Preview.IsCurrent(token)) return;
         ClearPendingImageHeader();
         _retainingImageDuringLoad = retainImage;
-
-        _currentPath = path;
-        _currentPathIsDirectory = false;
-        _previewLoading = true;
-        _presentationPending = !IsVisible;
-        _activatePreparedPreview = activateWindow;
         if (!preserveWindow) ResetWindowSizingSession();
         _preferSourceWindow = preferSource;
         _preparedBounds = null;
@@ -133,11 +117,11 @@ public partial class MainWindow : Window
         if (rebuildNavigation) RecordResourceSample("opening");
         try
         {
-            var coalescePreview = ShouldCoalescePreview(path, preserveWindow);
+            var coalescePreview = Preview.ShouldCoalesce(path, preserveWindow, Environment.TickCount64);
             ResetViews(preserveImage: retainImage);
-            if (IsVisible && !_presentationPending && WindowState != WindowState.Minimized)
+            if (IsVisible && !Preview.PresentationPending && WindowState != WindowState.Minimized)
                 _ = ShowLoadingHintWhenSlowAsync(token);
-            if (_presentationPending)
+            if (Preview.PresentationPending)
             {
                 if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
                 // Keep the host stable until the selected file is confirmed. Repeated
@@ -168,11 +152,8 @@ public partial class MainWindow : Window
             if (coalescePreview)
                 await Task.Delay(80, token);
             DebugAfterCoalescing();
-            var pathInfo = await FolderPreviewService.ReadPathInfoAsync(path, token);
+            var pathInfo = await Preview.ReadMetadataAsync(path, token);
             token.ThrowIfCancellationRequested();
-            if (pathInfo is null) throw new IOException("Свойства файла временно недоступны. Откройте его в Проводнике.");
-            if (!pathInfo.Exists) throw new FileNotFoundException("Файл больше не существует.", path);
-            _currentPathIsDirectory = pathInfo.IsDirectory;
             if (retainImage && pathInfo.IsDirectory)
             {
                 // A folder may have an image-like extension; use its ordinary
@@ -192,36 +173,32 @@ public partial class MainWindow : Window
             {
                 _reloadAfterMinimize = path;
                 _restoreSourceAfterMinimize = _sourceSelected;
-                _previewCancellation.Cancel();
+                Preview.Cancel();
                 return;
             }
             if (comparisonPath is null || pathInfo.IsDirectory ||
                 !await TryCompareImagesAsync(path, comparisonPath, token))
                 await LoadPreviewAsync(path, pathInfo, token);
             token.ThrowIfCancellationRequested();
-            if (!AwaitingExplorerConfirmation) DebugCompletePreview();
+            if (!Preview.WaitingForExplorer) DebugCompletePreview();
             KeepAboveOriginExplorer();
         }
         catch (Exception exception)
         {
-            if (token.IsCancellationRequested || !string.Equals(_currentPath, path, StringComparison.OrdinalIgnoreCase))
-                return;
+            if (!Preview.IsCurrent(token)) return;
 
             // Cancellation of *this request* was checked above. A renderer
             // that cancels on its own (e.g. a browser crash) is a visible failure.
             ShowError($"Не удалось открыть предпросмотр.\n{exception.Message}");
-            if (!AwaitingExplorerConfirmation) DebugCompletePreview(failed: true);
+            if (!Preview.WaitingForExplorer) DebugCompletePreview(failed: true);
             KeepAboveOriginExplorer();
         }
         finally
         {
-            if (_previewCancellation?.Token == token && !AwaitingExplorerConfirmation)
+            if (Preview.Finish(token))
             {
-                var unshown = _presentationPending && !IsVisible;
-                _previewLoading = false;
                 LoadingView.Opacity = 0;
-                _presentationPending = false;
-                if (unshown) HidePreviewWithoutRestoringOriginFocus();
+                if (Preview.PresentationPending && !IsVisible) HidePreviewWithoutRestoringOriginFocus();
             }
             QueueBrowserResourceUpdate();
         }
@@ -234,24 +211,18 @@ public partial class MainWindow : Window
     private void HidePreviewCore(bool restoreFocus)
     {
         CancelImagePrefetch();
-        RenderedPreviewCache.Shared.TrimForHide(_displayed?.Path);
+        RenderedPreviewCache.Shared.TrimForHide(Preview.Displayed?.Path);
         DebugCancelPreview();
         ClearPendingImageHeader();
-        _lastNavigationAt = null;
         ResetWindowSizingSession();
         var restoreExplorerFocus = restoreFocus && IsVisible && ExplorerSelectionService.HasOriginWindow;
-        _presentationPending = false;
+        Preview.Close();
         _preparedBounds = null;
         LoadingView.Opacity = 0;
-        AwaitingExplorerConfirmation = false;
         _navigationEpoch++;
         ResetBrowserLoadingState();
-        _previewLoading = false;
         Hide();
         RestorePreparingBrowserView();
-        _previewCancellation?.Cancel();
-        _previewCancellation?.Dispose();
-        _previewCancellation = null;
         var lastViewer = _browserHosts.FirstOrDefault(host => host.View == _visualPreviewView && host.Active)?.Control;
         ReleasePdfDocument();
         ReleaseSpreadsheetDocument();
@@ -267,8 +238,6 @@ public partial class MainWindow : Window
         FolderEmptyText.Text = string.Empty;
         ArchiveEntriesList.ItemsSource = null;
         TableRowsList.ItemsSource = null;
-        _currentPath = null;
-        _currentPathIsDirectory = false;
         SetDisplayed(null);
         ResetComparison();
         ResetBrowsingSession();
@@ -454,7 +423,7 @@ public partial class MainWindow : Window
         var buffer = await BoundedFileReader.ReadAsync(path, maximumBytes, token);
         var prepared = await Task.Run(() => PrepareText(path, buffer, length, token), token);
         token.ThrowIfCancellationRequested();
-        if (!string.Equals(_currentPath, path, StringComparison.OrdinalIgnoreCase)) return;
+        if (!string.Equals(Preview.RequestedPath, path, StringComparison.OrdinalIgnoreCase)) return;
         PreviewText.Text = prepared.Text;
         PreviewText.ScrollToHome();
         if (!string.IsNullOrWhiteSpace(prepared.Status)) FileMetaText.Text += $"  •  {prepared.Status}";
@@ -545,7 +514,7 @@ public partial class MainWindow : Window
         }
         finally
         {
-            if (_previewCancellation?.Token == token) _pdfLoading = false;
+            if (Preview.Token == token) _pdfLoading = false;
             QueueBrowserResourceUpdate();
         }
     }
@@ -625,7 +594,7 @@ public partial class MainWindow : Window
         }
         finally
         {
-            if (_previewCancellation?.Token == token) _modelLoading = false;
+            if (Preview.Token == token) _modelLoading = false;
             QueueBrowserResourceUpdate();
         }
     }
@@ -659,9 +628,9 @@ public partial class MainWindow : Window
         EndImagePan();
         ImageScrollViewer.ScrollToHorizontalOffset(0);
         ImageScrollViewer.ScrollToVerticalOffset(0);
-        var request = _previewCancellation;
+        var request = Preview.Token;
         FitWindowToImage(image);
-        if (!ReferenceEquals(request, _previewCancellation) || request is { IsCancellationRequested: true }) return;
+        if (request != Preview.Token || request is { IsCancellationRequested: true }) return;
         // Native window resizing can re-enter WPF rendering. Keep the old
         // bitmap/header paired until the new geometry is ready for its swap.
         PreviewImage.Source = image;
@@ -721,10 +690,9 @@ public partial class MainWindow : Window
 
     private async void ChangePdfPage(int offset)
     {
-        if (_nativePdf is null || _previewCancellation is null) return;
+        if (_nativePdf is null || Preview.Token is not { } token) return;
         var next = (long)_pdfPageIndex + offset;
         if (next < 0 || next >= _nativePdf.PageCount) return;
-        var token = _previewCancellation.Token;
         _pdfPageIndex = (uint)next;
         try { await RenderPdfPageAsync(token); }
         catch (OperationCanceledException) { }
@@ -777,7 +745,7 @@ public partial class MainWindow : Window
     {
         var thumbnail = await IsolatedPreviewWorker.TryGetThumbnailAsync(path, 900, token);
         token.ThrowIfCancellationRequested();
-        if (!string.Equals(_currentPath, path, StringComparison.OrdinalIgnoreCase))
+        if (!string.Equals(Preview.RequestedPath, path, StringComparison.OrdinalIgnoreCase))
             return;
 
         if (thumbnail is null)
@@ -878,7 +846,7 @@ public partial class MainWindow : Window
         LoadingView.Opacity = 0;
         DisposeModelPreview();
         ReleaseSpreadsheetDocument();
-        if (!string.Equals(Path.GetExtension(_currentPath), ".pdf", StringComparison.OrdinalIgnoreCase)) ReleasePdfDocument();
+        if (!string.Equals(Path.GetExtension(Preview.RequestedPath), ".pdf", StringComparison.OrdinalIgnoreCase)) ReleasePdfDocument();
         else StopPdfSafely();
         StopMedia();
         ResetAudioArtwork();
@@ -920,25 +888,20 @@ public partial class MainWindow : Window
     private void ShowOnly(UIElement visible)
     {
         RestorePreparingBrowserView();
-        if (visible != LoadingView && !_retainingImageDuringLoad && _currentPath is { } path)
-            SetDisplayed(new(path, _currentPathIsDirectory));
+        if (visible != LoadingView && !_retainingImageDuringLoad && Preview.RequestedPath is { } path)
+            SetDisplayed(new(path, Preview.IsDirectory));
         SizePresentedView(visible);
         _visualPreviewView = visible;
         ApplyRepresentationVisibility();
         UpdatePreviewTools();
-        if (!ReferenceEquals(visible, LoadingView) && _presentationPending &&
-            _previewCancellation is { IsCancellationRequested: false } &&
-            !AwaitingExplorerConfirmation)
-        {
-            _presentationPending = false;
-            BringPreviewToFront(_activatePreparedPreview);
-        }
+        if (visible != LoadingView && Preview.TryPresent())
+            BringPreviewToFront(Preview.ActivateWindow);
     }
 
     private void PrepareHiddenBrowserView(UIElement view)
     {
         RestorePreparingBrowserView();
-        if (_presentationPending)
+        if (Preview.PresentationPending)
         {
             _visualPreviewView = view;
             ApplyRepresentationVisibility();
@@ -1109,7 +1072,7 @@ public partial class MainWindow : Window
 
     private void ApplyPreviewBounds(Rect bounds)
     {
-        if (_presentationPending && !IsVisible)
+        if (Preview.PresentationPending && !IsVisible)
         {
             _preparedBounds = bounds;
             return;
@@ -1122,7 +1085,7 @@ public partial class MainWindow : Window
 
     private void OpenCurrent()
     {
-        if (_displayed is not { } shown) return;
+        if (Preview.Displayed is not { } shown) return;
         if (shown.IsDirectory)
         {
             RevealCurrent();
@@ -1133,7 +1096,7 @@ public partial class MainWindow : Window
 
     private void RevealCurrent()
     {
-        if (_displayed is not { } shown) return;
+        if (Preview.Displayed is not { } shown) return;
         if (shown.IsDirectory)
             TryShellAction(new ProcessStartInfo("explorer.exe", $"\"{shown.Path}\"") { UseShellExecute = true }, "показать папку");
         else

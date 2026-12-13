@@ -12,7 +12,6 @@ public partial class MainWindow
 {
     private bool _modelLoading;
     private bool _pdfLoading;
-    private bool _previewLoading;
     private bool _browserResourceUpdateQueued;
     private string? _reloadAfterMinimize;
     private bool _restoreSourceAfterMinimize;
@@ -24,11 +23,11 @@ public partial class MainWindow
         IsVisibleChanged += (_, _) => QueueBrowserResourceUpdate();
         StateChanged += (_, _) =>
         {
-            if (WindowState == WindowState.Minimized && _previewLoading)
+            if (WindowState == WindowState.Minimized && Preview.IsLoading)
             {
-                _reloadAfterMinimize = _currentPath;
+                _reloadAfterMinimize = Preview.RequestedPath;
                 _restoreSourceAfterMinimize = _sourceSelected;
-                _previewCancellation?.Cancel();
+                Preview.Cancel();
                 DisposeModelPreview();
                 ReleaseSpreadsheetDocument();
                 StopPdfSafely();
@@ -39,7 +38,7 @@ public partial class MainWindow
             {
                 var preferSource = _restoreSourceAfterMinimize;
                 _reloadAfterMinimize = null;
-                if (string.Equals(path, _currentPath, StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(path, Preview.RequestedPath, StringComparison.OrdinalIgnoreCase))
                     _ = ShowPreviewAsync(path, rebuildNavigation: false, activateWindow: false,
                         preserveWindow: true, preferSource: preferSource);
             }
@@ -68,10 +67,10 @@ public partial class MainWindow
 
     // IsVisible stays false until Explorer confirms the first prepared file.
     private bool NeedsBrowserView(FrameworkElement view) =>
-        view.IsVisible || (_presentationPending && !_sourceSelected && ReferenceEquals(view, _visualPreviewView));
+        view.IsVisible || (Preview.PresentationPending && !_sourceSelected && ReferenceEquals(view, _visualPreviewView));
 
     private bool BrowserWorkNeeded(BrowserHost host) =>
-        (IsVisible || _presentationPending) && WindowState != WindowState.Minimized &&
+        (IsVisible || Preview.PresentationPending) && WindowState != WindowState.Minimized &&
         (host.Loading || (host.Active && NeedsBrowserView(host.View)));
 
     private void QueueBrowserResourceUpdate()

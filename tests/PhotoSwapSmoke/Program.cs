@@ -187,7 +187,7 @@ internal static class Program
     private static void Update(string path) => Invoke("UpdatePreviewFromExplorer", path);
     private static object? Invoke(string method, params object[] arguments) => typeof(MainWindow).GetMethod(method, Methods)!.Invoke(_window, arguments);
     private static object? Field(string name) => typeof(MainWindow).GetField(name, Methods)!.GetValue(_window);
-    private static string? CurrentPath() => (string?)Field("_currentPath");
+    private static string? CurrentPath() => _window!.Preview.RequestedPath;
     private static T Control<T>(string name) where T : FrameworkElement => (T)_window!.FindName(name);
     private static BitmapSource? SourceOrNull() => Control<Image>("PreviewImage").Source as BitmapSource;
     private static BitmapSource Source() => SourceOrNull() ?? throw new InvalidOperationException("Expected a visible photo source.");
