@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.4.0 — 2026-12-14
 
 - Use one preview coordinator for cancellation, Explorer selection confirmation and presentation. Separate file loading from window updates.
 - Share WebView2 initialization and recovery across viewers. Keep playback state and WebM sessions separate from the window.
