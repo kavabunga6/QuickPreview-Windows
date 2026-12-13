@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.16 — 2026-12-14
+
+- Play local WebM videos through WebView2 using QuickPreview's existing pause, seek, mute and volume controls. The Windows player remains available when WebView2 cannot start.
+- Start playback only after Explorer confirms the selection. Stop the previous clip when switching files or closing the window.
+- Allow seeking within buffered footage while the player determines the duration of a recording.
+- Add offscreen playback tests with generated VP8/Vorbis and VP9/Opus clips, including malformed files, rapid switches and recovery after idle shutdown.
+
 ## 1.3.15 — 2026-12-14
 
 - Fix 3D models, interactive PDFs and spreadsheets failing to reopen after the preview window had been closed for 30 seconds. The loader path is now configured once per process.

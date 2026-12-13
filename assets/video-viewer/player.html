@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; media-src file:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <title>WebM</title>
+  <style>
+    html, body, video { width: 100%; height: 100%; margin: 0; overflow: hidden; background: #050506 }
+    video { display: block; object-fit: contain }
+  </style>
+</head>
+<body>
+  <video preload="auto" playsinline muted disablepictureinpicture disableremoteplayback></video>
+  <script>
+    'use strict';
+    const video = document.querySelector('video');
+    const host = window.chrome.webview;
+    const session = location.search.slice(1);
+    const send = type => host.postMessage({
+      session, type, position: video.currentTime,
+      buffered: video.buffered.length ? video.buffered.end(video.buffered.length - 1) : 0,
+      duration: Number.isFinite(video.duration) ? video.duration : 0
+    });
+    video.onloadeddata = () => send('time');
+    video.onprogress = () => { if (!Number.isFinite(video.duration)) send('time'); };
+    video.ontimeupdate = () => send('time');
+    video.ondurationchange = () => send('time');
+    video.onended = () => send('ended');
+    video.onerror = () => send('error');
+    host.addEventListener('message', ({ data }) => {
+      if (data.session !== session) return;
+      switch (data.type) {
+        case 'pause': video.pause(); break;
+        case 'seek': video.currentTime = data.seconds; break;
+        case 'volume':
+          video.volume = data.volume;
+          video.muted = data.muted;
+          break;
+      }
+    });
+    function play(id, source) {
+      if (id !== session) return;
+      if (source) {
+        if (video.src || new URL(source).protocol !== 'file:') return;
+        video.src = source;
+      }
+      video.play().catch(error => {
+        if (error.name !== 'AbortError') send('error');
+      });
+    }
+    send('ready');
+  </script>
+</body>
+</html>

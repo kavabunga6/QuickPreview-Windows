@@ -84,11 +84,12 @@ public partial class MainWindow : Window
         PdfView.Children.Remove(PdfWebView);
         ModelView.Children.Remove(ModelWebView);
         SpreadsheetView.Children.Remove(SpreadsheetWebView);
+        VideoSurface.Children.Remove(VideoWebView);
         _mediaTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
         _mediaTimer.Tick += (_, _) => UpdateMediaPosition();
-        _audioPlayer.MediaOpened += (_, _) => HandleMediaOpened();
-        _audioPlayer.MediaEnded += (_, _) => HandleMediaEnded();
-        _audioPlayer.MediaFailed += (_, args) => HandleMediaFailed(args.ErrorException);
+        _audioPlayer.MediaOpened += (_, _) => { if (_usingAudioPlayer) HandleMediaOpened(); };
+        _audioPlayer.MediaEnded += (_, _) => { if (_usingAudioPlayer) HandleMediaEnded(); };
+        _audioPlayer.MediaFailed += (_, args) => { if (_usingAudioPlayer) HandleMediaFailed(args.ErrorException); };
         AudioVolumeSlider.ValueChanged += VolumeSlider_ValueChanged;
         VideoVolumeSlider.ValueChanged += VolumeSlider_ValueChanged;
         SyncVolumeControls();
@@ -275,7 +276,8 @@ public partial class MainWindow : Window
         _previewCancellation = null;
         var lastViewer = _visualPreviewView == ModelView ? ModelWebView :
             _visualPreviewView == PdfView ? PdfWebView :
-            _visualPreviewView == SpreadsheetView ? SpreadsheetWebView : null;
+            _visualPreviewView == SpreadsheetView ? SpreadsheetWebView :
+            _visualPreviewView == VideoView && _webm is not null ? VideoWebView : null;
         ReleasePdfDocument();
         ReleaseSpreadsheetDocument();
         ResetRepresentations();
@@ -501,7 +503,8 @@ public partial class MainWindow : Window
 
         if (FormatCatalog.VideoExtensions.Contains(extension))
         {
-            LoadVideo(path);
+            if (extension.Equals(".webm", StringComparison.OrdinalIgnoreCase)) await LoadWebmAsync(path, token);
+            else LoadVideo(path);
             return;
         }
 
@@ -571,6 +574,7 @@ public partial class MainWindow : Window
         _syncingPosition = true;
         try { slider.Minimum = 0; slider.Maximum = 1; slider.Value = 0; }
         finally { _syncingPosition = false; }
+        slider.IsEnabled = true;
         timeText.Text = usingAudioPlayer ? "0:00" : "0:00 / 0:00";
         playPauseButton.Content = "\uE769";
     }
@@ -1060,6 +1064,9 @@ public partial class MainWindow : Window
     {
         _preparedMedia = null;
         _mediaTimer.Stop();
+        _webm?.Dispose();
+        _webm = null;
+        VideoWebView.Visibility = Visibility.Hidden;
         _audioPlayer.Stop();
         _audioPlayer.Close();
         VideoMedia.Stop();
@@ -1375,23 +1382,26 @@ public partial class MainWindow : Window
             Dispatcher.BeginInvoke(new Action(() => KeepAboveOriginExplorer()), DispatcherPriority.Input);
     }
 
+    private bool IsWindowsVideo(object sender) => _hasActiveMedia && !_usingAudioPlayer && _webm is null &&
+        VideoMedia.Source is not null && ReferenceEquals(sender, VideoMedia);
+
     private void ActiveMedia_MediaOpened(object sender, RoutedEventArgs e)
     {
-        if (_usingAudioPlayer || !ReferenceEquals(sender, VideoMedia))
+        if (!IsWindowsVideo(sender))
             return;
         HandleMediaOpened();
     }
 
     private void ActiveMedia_MediaEnded(object sender, RoutedEventArgs e)
     {
-        if (_usingAudioPlayer || !ReferenceEquals(sender, VideoMedia))
+        if (!IsWindowsVideo(sender))
             return;
         HandleMediaEnded();
     }
 
     private void ActiveMedia_MediaFailed(object sender, ExceptionRoutedEventArgs e)
     {
-        if (_usingAudioPlayer || !ReferenceEquals(sender, VideoMedia))
+        if (!IsWindowsVideo(sender))
             return;
         HandleMediaFailed(e.ErrorException);
     }
@@ -1521,14 +1531,15 @@ public partial class MainWindow : Window
         }
         else
         {
-            _activeTimeText.Text = $"{FormatTime(current)} / {FormatTime(total)}";
+            _activeTimeText.Text = $"{FormatTime(current)} / {VideoDurationLabel(total)}";
         }
     }
 
-    private TimeSpan GetActivePosition() => _usingAudioPlayer ? _audioPlayer.Position : VideoMedia.Position;
+    private TimeSpan GetActivePosition() => _usingAudioPlayer ? _audioPlayer.Position : _webm?.Position ?? VideoMedia.Position;
 
     private TimeSpan GetActiveDuration()
     {
+        if (_webm is not null) return _webm.Duration;
         var duration = _usingAudioPlayer ? _audioPlayer.NaturalDuration : VideoMedia.NaturalDuration;
         return duration.HasTimeSpan ? duration.TimeSpan : TimeSpan.Zero;
     }
@@ -1537,6 +1548,8 @@ public partial class MainWindow : Window
     {
         if (_usingAudioPlayer)
             _audioPlayer.Position = position;
+        else if (_webm is not null)
+            _webm.Seek(position);
         else
             VideoMedia.Position = position;
     }
@@ -1545,6 +1558,8 @@ public partial class MainWindow : Window
     {
         if (_usingAudioPlayer)
             _audioPlayer.Play();
+        else if (_webm is not null)
+            _webm.Play();
         else
             VideoMedia.Play();
     }
@@ -1553,9 +1568,14 @@ public partial class MainWindow : Window
     {
         if (_usingAudioPlayer)
             _audioPlayer.Pause();
+        else if (_webm is not null)
+            _webm.Pause();
         else
             VideoMedia.Pause();
     }
+
+    private string VideoDurationLabel(TimeSpan total) =>
+        _webm is not null && total == TimeSpan.Zero ? "–:––" : FormatTime(total);
 
     private static string FormatTime(TimeSpan time) =>
         time.TotalHours >= 1 ? time.ToString(@"h\:mm\:ss") : time.ToString(@"m\:ss");
@@ -1568,7 +1588,7 @@ public partial class MainWindow : Window
             if (!_userSeeking) SetActivePosition(TimeSpan.FromSeconds(e.NewValue));
             var total = GetActiveDuration();
             var current = FormatTime(TimeSpan.FromSeconds(e.NewValue));
-            _activeTimeText.Text = _usingAudioPlayer ? current : $"{current} / {FormatTime(total)}";
+            _activeTimeText.Text = _usingAudioPlayer ? current : $"{current} / {VideoDurationLabel(total)}";
         }
     }
 
@@ -1632,6 +1652,7 @@ public partial class MainWindow : Window
         _audioPlayer.IsMuted = _isMuted;
         VideoMedia.Volume = _volume;
         VideoMedia.IsMuted = _isMuted;
+        _webm?.Volume(_volume, _isMuted);
     }
 
     private void SyncVolumeControls()

@@ -10,7 +10,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using QuickPreview;
 
-internal static class Program
+internal static partial class Program
 {
     private static MainWindow window = null!;
     private const BindingFlags Flags = BindingFlags.Instance | BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public;
@@ -85,7 +85,7 @@ internal static class Program
                 {
                     window.HidePreview();
                     Invoke("StopOriginLifetimeMonitoring");
-                    foreach (var name in new[] { "ModelWebView", "PdfWebView", "SpreadsheetWebView" })
+                    foreach (var name in new[] { "ModelWebView", "PdfWebView", "SpreadsheetWebView", "VideoWebView" })
                         (window.FindName(name) as IDisposable)?.Dispose();
                 }
                 app.Shutdown();
@@ -572,6 +572,7 @@ internal static class Program
         Check(negative == new Rect(-1000, -700, 1000, 700), "Restored bounds stay on the selected monitor");
         await BrowserFailuresAsync();
         if (Environment.GetCommandLineArgs().Contains("--browser")) await CheckHiddenBrowserAsync(fixtures);
+        if (Environment.GetCommandLineArgs().Contains("--webm")) await CheckWebmAsync(fixtures);
         CheckSeekAndPause();
         CheckAccentButtons();
         await Prepare(text);
@@ -760,8 +761,9 @@ internal static class Program
         Check(renderer.HasExited && !cacheTimer.IsEnabled && !browserTimer.IsEnabled, "Long idle releases WebView2");
         Check(!ReferenceEquals(browser, window.FindName("ModelWebView")) && Field("_webEnvironmentTask").GetValue(window) is null &&
             Field("_pdfInitializationTask").GetValue(window) is null && Field("_modelInitializationTask").GetValue(window) is null &&
-            Field("_spreadsheetInitializationTask").GetValue(window) is null, "Idle releases all three WebView controllers");
-        foreach (var name in new[] { "ModelWebView", "PdfWebView", "SpreadsheetWebView" })
+            Field("_spreadsheetInitializationTask").GetValue(window) is null && Field("_videoInitializationTask").GetValue(window) is null,
+            "Idle releases WebView controllers");
+        foreach (var name in new[] { "ModelWebView", "PdfWebView", "SpreadsheetWebView", "VideoWebView" })
             Check(Element<FrameworkElement>(name).Parent is null, name + " stays detached until needed");
         foreach (var (file, panel) in new[] { (stl, "ModelView"), (book, "SpreadsheetView"), (pdf, "PdfView") })
         {
@@ -784,11 +786,14 @@ internal static class Program
                 await Prepare(zip);
                 window.HidePreview();
                 Check(!browserTimer.IsEnabled, "An archive does not extend the browser lifetime");
+                await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
                 Invoke("TrimIdleResources");
             }
             else
             {
                 window.HidePreview();
+                for (int i = 0; i < 80 && !(bool)Invoke("CanRetainBrowser")!; i++) await Task.Delay(50);
+                Check((bool)Invoke("CanRetainBrowser")!, panel + " suspended before forced cleanup");
                 Invoke("ReleaseIdleResources");
             }
             Check(Field("_webEnvironmentTask").GetValue(window) is null, "Next format starts its own environment");
@@ -902,6 +907,7 @@ internal static class Program
             Environment.SetEnvironmentVariable("QUICKPREVIEW_TEST_THEME", palette);
             type.GetMethod("ApplyTheme", Flags)!.Invoke(theme, null);
             var targets = new[] { "SearchBox", "FileNameText", "FileMetaText", "OpenFileButton", "RevealInFolderButton", "BrowseButton", "ShortcutHint", "SearchCount" };
+            if (label == "webm") targets = targets.Append("VideoTimeText").ToArray();
             var originals = targets.Select(name => Element<FrameworkElement>(name)).Select(control =>
                 (Control: control, Original: (double)control.GetValue(Control.FontSizeProperty))).ToList();
             foreach (var (element, size) in originals) element.SetCurrentValue(Control.FontSizeProperty, size * scale);
@@ -942,9 +948,17 @@ internal static class Program
             var bounds = controls.Select(name => Element<FrameworkElement>(name))
                 .Select(control => control.TransformToAncestor(surface).TransformBounds(new Rect(control.RenderSize))).ToArray();
             Check(bounds.All(b => b.Width > 0 && b.Left >= 0 && b.Right <= width + 1 &&
-                Math.Abs(b.Top - bounds[0].Top) <= 1 && Math.Abs(b.Bottom - bounds[0].Bottom) <= 1),
+                (label == "webm"
+                    ? Math.Abs(b.Top + b.Height / 2 - bounds[0].Top - bounds[0].Height / 2) <= 1
+                    : Math.Abs(b.Top - bounds[0].Top) <= 1 && Math.Abs(b.Bottom - bounds[0].Bottom) <= 1)),
                 $"Control alignment {label} {width} {scale} {palette}: {string.Join(", ", bounds)}");
             Check(bounds.Zip(bounds.Skip(1)).All(pair => pair.First.Right <= pair.Second.Left + 1), "No overlapping controls");
+            if (label == "webm")
+            {
+                var video = Element<Grid>("VideoSurface");
+                var bottom = video.TransformToAncestor(surface).Transform(new Point(0, video.ActualHeight)).Y;
+                Check(video.ClipToBounds && bounds.All(b => b.Top >= bottom), "Video stays above playback controls");
+            }
             var bitmap = new RenderTargetBitmap(width, 420, 96, 96, PixelFormats.Pbgra32);
             bitmap.Render(surface);
             var encoder = new PngBitmapEncoder();

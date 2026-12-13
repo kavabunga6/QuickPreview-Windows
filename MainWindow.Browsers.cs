@@ -49,12 +49,14 @@ public partial class MainWindow
         if (browser.Parent is null)
         {
             var host = browser == PdfWebView ? PdfView : browser == ModelWebView ? ModelView :
-                browser == SpreadsheetWebView ? SpreadsheetView : throw new InvalidOperationException();
+                browser == VideoWebView ? VideoSurface : browser == SpreadsheetWebView ? SpreadsheetView :
+                throw new InvalidOperationException();
             host.Children.Add(browser);
             UpdateLayout();
         }
         var initialization = browser == PdfWebView ? _pdfInitializationTask ??= StartBrowserAsync(browser) :
             browser == ModelWebView ? _modelInitializationTask ??= StartBrowserAsync(browser) :
+            browser == VideoWebView ? _videoInitializationTask ??= StartBrowserAsync(browser) :
             _spreadsheetInitializationTask ??= StartBrowserAsync(browser);
         try
         {
@@ -83,7 +85,8 @@ public partial class MainWindow
     {
         if (browser.Parent is null || Dispatcher.HasShutdownStarted) return;
         var current = browser == PdfWebView ? _pdfInitializationTask :
-            browser == ModelWebView ? _modelInitializationTask : _spreadsheetInitializationTask;
+            browser == ModelWebView ? _modelInitializationTask :
+            browser == VideoWebView ? _videoInitializationTask : _spreadsheetInitializationTask;
         if (ReferenceEquals(initialization, current)) ReplaceBrowser(browser);
     }
 
@@ -117,7 +120,7 @@ public partial class MainWindow
                     _webEnvironmentTask = null;
                     DetachBudgetEnvironment();
                 }
-                var parentView = browser.Parent;
+                var parentView = browser == VideoWebView ? VideoView : browser.Parent;
                 var affected = BrowserWorkNeeded(browser);
                 ReplaceBrowser(browser);
                 if (affected && ((!_previewLoading && IsVisible) ||
@@ -143,6 +146,13 @@ public partial class MainWindow
             ReleaseSpreadsheetDocument();
             SpreadsheetWebView = fresh;
             _spreadsheetInitializationTask = null;
+        }
+        else if (failed == VideoWebView)
+        {
+            if (_webm is not null) StopMedia();
+            fresh.Focusable = fresh.IsHitTestVisible = false;
+            VideoWebView = fresh;
+            _videoInitializationTask = null;
         }
         else if (failed == PdfWebView)
         {

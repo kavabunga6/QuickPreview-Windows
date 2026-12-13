@@ -32,7 +32,7 @@ public partial class MainWindow
                 DisposeModelPreview();
                 ReleaseSpreadsheetDocument();
                 StopPdfSafely();
-                _modelLoading = _pdfLoading = _spreadsheetLoading = false;
+                _modelLoading = _pdfLoading = _spreadsheetLoading = _webmLoading = false;
                 ShowOnly(LoadingView);
             }
             else if (WindowState != WindowState.Minimized && IsVisible && _reloadAfterMinimize is { } path)
@@ -49,7 +49,7 @@ public partial class MainWindow
 
     private void ResetBrowserLoadingState()
     {
-        _modelLoading = _pdfLoading = _spreadsheetLoading = false;
+        _modelLoading = _pdfLoading = _spreadsheetLoading = _webmLoading = false;
         _reloadAfterMinimize = null;
     }
 
@@ -73,6 +73,7 @@ public partial class MainWindow
     private bool BrowserWorkNeeded(WebView2 browser) => (IsVisible || _presentationPending) && WindowState != WindowState.Minimized &&
         (ReferenceEquals(browser, ModelWebView) ? _modelLoading || NeedsBrowserView(ModelView) :
          ReferenceEquals(browser, SpreadsheetWebView) ? _spreadsheetLoading || NeedsBrowserView(SpreadsheetView) :
+         ReferenceEquals(browser, VideoWebView) ? _webmLoading || (_webm is not null && NeedsBrowserView(VideoView)) :
          _pdfLoading || NeedsBrowserView(PdfView));
 
     private void QueueBrowserResourceUpdate()
@@ -85,6 +86,7 @@ public partial class MainWindow
             await UpdateBrowserResourcesAsync(ModelWebView);
             await UpdateBrowserResourcesAsync(PdfWebView);
             await UpdateBrowserResourcesAsync(SpreadsheetWebView);
+            await UpdateBrowserResourcesAsync(VideoWebView);
         }), DispatcherPriority.Background);
     }
 

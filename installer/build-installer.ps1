@@ -80,6 +80,7 @@ if (-not $SkipRust -and -not (Test-Path -LiteralPath $nativeWorker)) {
 
 foreach ($requiredAsset in @('assets\model-viewer\viewer.html', 'assets\model-viewer\viewer.js',
         'assets\model-viewer\vendor\o3dv.min.js', 'assets\model-viewer\vendor\occt\occt-import-js.wasm',
+        'assets\video-viewer\player.html',
         'assets\spreadsheet-viewer\viewer.html', 'assets\spreadsheet-viewer\viewer.js',
         'assets\spreadsheet-viewer\viewer.css', 'assets\licenses\ExcelDataReader-LICENSE.txt',
         'assets\licenses\ExcelNumberFormat-LICENSE.txt',

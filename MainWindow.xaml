@@ -540,6 +540,9 @@
                           Stretch="Uniform" ScrubbingEnabled="True"
                           MediaOpened="ActiveMedia_MediaOpened" MediaEnded="ActiveMedia_MediaEnded"
                           MediaFailed="ActiveMedia_MediaFailed" />
+            <Grid x:Name="VideoSurface" ClipToBounds="True" IsHitTestVisible="False">
+              <wv2:WebView2CompositionControl x:Name="VideoWebView" Focusable="False" />
+            </Grid>
             <Border Grid.Row="1" Margin="16,0,16,12" Padding="9,3" CornerRadius="14"
                     Background="{DynamicResource PlayerBarBrush}"
                     BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1">

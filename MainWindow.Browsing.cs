@@ -89,7 +89,7 @@ public partial class MainWindow
     private void CleanupIdleResources(Browser? keep)
     {
         var browserActive = _webEnvironmentTask is not null || ModelWebView.Parent is not null ||
-            PdfWebView.Parent is not null || SpreadsheetWebView.Parent is not null;
+            PdfWebView.Parent is not null || SpreadsheetWebView.Parent is not null || VideoWebView.Parent is not null;
         var releaseNativeMemory = RenderedPreviewCache.Shared.Bytes >= 16L * 1024 * 1024 || browserActive;
         TrimCachesIfNeeded(idle: true);
         if (browserActive)
@@ -98,6 +98,7 @@ public partial class MainWindow
             if (keep != ModelWebView) ReplaceBrowser(ModelWebView);
             if (keep != PdfWebView) ReplaceBrowser(PdfWebView);
             if (keep != SpreadsheetWebView) ReplaceBrowser(SpreadsheetWebView);
+            if (keep != VideoWebView) ReplaceBrowser(VideoWebView);
             if (keep is null) _webEnvironmentTask = null;
         }
         // InteropBitmap owns native views after their section handles close.

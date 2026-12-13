@@ -6,6 +6,7 @@
   <ItemGroup>
     <ProjectReference Include="../../QuickPreview.csproj" />
     <None Include="../ResourceLifecycleSmoke/fixtures/cube.step" Link="cube.step" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../Fixtures/webm/*.webm" Link="webm/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../Fixtures/preview.pdf" Link="preview.pdf" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

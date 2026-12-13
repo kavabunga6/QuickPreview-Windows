@@ -29,7 +29,8 @@ QuickPreview runs in the system tray. Double-click its icon to configure startup
 | Files | Preview |
 | --- | --- |
 | Photos, RAW, design files and SVG | EXIF orientation, wheel zoom, drag to pan and fit to window |
-| Audio and video | Playback, seeking, volume and available cover art. Supported codecs depend on Windows |
+| WebM | Local playback in WebView2 with pause, seeking and volume. Tested with VP8/Vorbis and VP9/Opus |
+| Other audio and video | Playback, seeking, volume and available cover art. Supported codecs depend on Windows |
 | PDF | Interactive reader with search and zoom. Windows can render individual pages if WebView2 is unavailable |
 | XLSX, XLS, ODS, CSV and TSV | Tables with sheet selection, merged cells and basic formatting where available |
 | Word, PowerPoint, OpenDocument, email and EPUB | Extracted text. Legacy DOC and PPT depend on installed Windows search filters |
@@ -40,7 +41,7 @@ QuickPreview runs in the system tray. Double-click its icon to configure startup
 | DWG and DXF | Supported 2D model-space geometry |
 | SQLite, EVTX, PCAP, ISO, PE, certificates and fonts | Tables, events, packets, directory listings, metadata or font samples |
 
-Interactive PDF, 3D and Excel-style worksheet views use the Microsoft Edge WebView2 Runtime. CAD importers are bundled. Office previews use saved content without running macros or recalculating formulas. For full document layout, charts or password-protected content, open the file in its application.
+WebM playback, interactive PDF, 3D and Excel-style worksheet views use the Microsoft Edge WebView2 Runtime. CAD importers are bundled. Office previews use saved content without running macros or recalculating formulas. For full document layout, charts or password-protected content, open the file in its application.
 
 If **Explorer3DPreview** is registered as the thumbnail provider for the selected extension, QuickPreview uses its orthographic viewing angle for STL, 3MF, AMF, OBJ, PLY, OFF, STEP and STP. Otherwise the viewer keeps its default perspective. **Fit** recenters the model without resetting your rotation.
 
