@@ -5,6 +5,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using ListViewItem = System.Windows.Controls.ListViewItem;
 using System.Windows.Threading;
+using Browser = Microsoft.Web.WebView2.Wpf.WebView2CompositionControl;
 
 namespace QuickPreview;
 
@@ -14,35 +15,90 @@ public partial class MainWindow
     private FolderPosition? _parentFolder;
     private bool _pinned;
     private bool _refreshing;
-    private readonly DispatcherTimer _cacheIdleTimer = new() { Interval = TimeSpan.FromSeconds(30) };
+    private static readonly TimeSpan CacheLifetime = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan BrowserLifetime = TimeSpan.FromMinutes(5);
+    private readonly DispatcherTimer _cacheIdleTimer = new() { Interval = CacheLifetime };
+    private readonly DispatcherTimer _browserIdleTimer = new() { Interval = BrowserLifetime };
+    private Browser? _idleBrowser;
     internal bool IsFollowingSelection => !_pinned && _parentFolder is null;
 
     private void InitializePreviewTools()
     {
         _searchDelay.Tick += (_, _) => RefreshPreviewSearch();
-        _cacheIdleTimer.Tick += (_, _) => ReleaseIdleResources();
-        Closed += (_, _) => _cacheIdleTimer.Stop();
+        _cacheIdleTimer.Tick += (_, _) => TrimIdleResources();
+        _browserIdleTimer.Tick += (_, _) => ReleaseIdleResources();
+        Closed += (_, _) => CancelIdleCleanup();
         PreviewTabs.SelectionChanged += (_, _) => UpdatePreviewTools();
         RecordResourceSample("startup");
     }
 
-    private void ReleaseIdleResources()
+    private void CancelIdleCleanup()
+    {
+        _cacheIdleTimer.Stop();
+        _browserIdleTimer.Stop();
+        _idleBrowser = null;
+    }
+
+    private void ScheduleIdleCleanup(Browser? lastViewer)
+    {
+        CancelIdleCleanup();
+        _cacheIdleTimer.Start();
+        if (lastViewer?.Parent is null) return;
+        _idleBrowser = lastViewer;
+        _browserIdleTimer.Start();
+        // A preview can be cancelled before the window ever becomes visible.
+        // In that case IsVisibleChanged cannot request suspension for us.
+        QueueBrowserResourceUpdate();
+    }
+
+    private bool CanRetainBrowser()
+    {
+        if (_idleBrowser is null || UnderMemoryPressure()) return false;
+        try
+        {
+            return _idleBrowser.CoreWebView2 is { IsSuspended: true, Source: "about:blank" };
+        }
+        catch (Exception error) when (IsBrowserFailure(error) || error is NotImplementedException)
+        {
+            return false;
+        }
+    }
+
+    private void TrimIdleResources()
     {
         _cacheIdleTimer.Stop();
         if (IsPreviewOpenOrPending || _previewLoading || Dispatcher.HasShutdownStarted) return;
+        if (!CanRetainBrowser())
+        {
+            ReleaseIdleResources();
+            return;
+        }
+
+        // All documents were closed on hide. Retain at most one suspended,
+        // blank controller until the longer timer expires.
+        CleanupIdleResources(_idleBrowser);
+    }
+
+    private void ReleaseIdleResources()
+    {
+        CancelIdleCleanup();
+        if (IsPreviewOpenOrPending || _previewLoading || Dispatcher.HasShutdownStarted) return;
+        CleanupIdleResources(null);
+    }
+
+    private void CleanupIdleResources(Browser? keep)
+    {
         var browserActive = _webEnvironmentTask is not null || ModelWebView.Parent is not null ||
             PdfWebView.Parent is not null || SpreadsheetWebView.Parent is not null;
         var releaseNativeMemory = RenderedPreviewCache.Shared.Bytes >= 16L * 1024 * 1024 || browserActive;
         TrimCachesIfNeeded(idle: true);
-        // Suspended WebViews still retain renderers and native GPU resources.
-        // Keep them warm during quick switches; rebuild only when needed after idle.
         if (browserActive)
         {
-            DetachBudgetEnvironment();
-            ReplaceBrowser(ModelWebView);
-            ReplaceBrowser(PdfWebView);
-            ReplaceBrowser(SpreadsheetWebView);
-            _webEnvironmentTask = null;
+            if (keep is null) DetachBudgetEnvironment();
+            if (keep != ModelWebView) ReplaceBrowser(ModelWebView);
+            if (keep != PdfWebView) ReplaceBrowser(PdfWebView);
+            if (keep != SpreadsheetWebView) ReplaceBrowser(SpreadsheetWebView);
+            if (keep is null) _webEnvironmentTask = null;
         }
         // InteropBitmap owns native views after their section handles close.
         // On an idle tray process no new allocation may trigger their finalizers.
@@ -52,11 +108,16 @@ public partial class MainWindow
         RecordResourceSample("idle");
     }
 
-    private static void TrimCachesIfNeeded(bool idle = false)
+    private static bool UnderMemoryPressure()
     {
         var memory = GC.GetGCMemoryInfo();
-        if (!idle && (memory.HighMemoryLoadThresholdBytes == 0 ||
-            memory.MemoryLoadBytes < memory.HighMemoryLoadThresholdBytes * 0.9)) return;
+        return memory.HighMemoryLoadThresholdBytes > 0 &&
+            memory.MemoryLoadBytes >= memory.HighMemoryLoadThresholdBytes * 0.9;
+    }
+
+    private static void TrimCachesIfNeeded(bool idle = false)
+    {
+        if (!idle && !UnderMemoryPressure()) return;
         RenderedPreviewCache.Shared.Clear();
         NativePayloadCache.Shared.Clear();
     }

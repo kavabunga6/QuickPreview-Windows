@@ -680,6 +680,7 @@ internal static class Program
         {
             if (fixtureOverride is not null) browser.CoreWebView2.RemoveScriptToExecuteOnDocumentCreated(fixtureOverride);
         }
+        await StlImportChecks.CheckAsync(fixtures, browser.CoreWebView2, path => Prepare(path), Check);
         await Prepare(pdf);
         Check(View() == "PdfView" && !window.IsVisible, "Reuse PDF after 3D without showing a window");
         var book = Path.Combine(fixtures, "report.xlsx");
@@ -724,20 +725,39 @@ internal static class Program
         Invoke("ReleaseIdleResources");
         Check(ReferenceEquals(browser, window.FindName("ModelWebView")), "Do not unload an active preview");
         using var renderer = Process.GetProcessById((int)browser.CoreWebView2.BrowserProcessId);
-        using var host = Process.GetCurrentProcess();
+        var cacheTimer = (DispatcherTimer)Field("_cacheIdleTimer").GetValue(window)!;
+        var browserTimer = (DispatcherTimer)Field("_browserIdleTimer").GetValue(window)!;
+        Check(cacheTimer.Interval == TimeSpan.FromSeconds(30) && browserTimer.Interval == TimeSpan.FromMinutes(5),
+            "Separate cache and browser lifetimes");
         window.HidePreview();
+        Check(cacheTimer.IsEnabled && browserTimer.IsEnabled, "Hiding schedules both cleanup stages");
+        Check(Field("_modelSession").GetValue(window) is null && Displayed() is null, "Closing releases the STL session");
+        for (int i = 0; i < 80 && !(bool)Invoke("CanRetainBrowser")!; i++) await Task.Delay(50);
+        Check((bool)Invoke("CanRetainBrowser")!, "Only an empty, suspended model viewer can stay warm");
         if (Environment.GetCommandLineArgs().Contains("--browser-idle"))
         {
-            Console.WriteLine($"Hidden viewer: private={host.PrivateMemorySize64 / 1048576}MiB working={host.WorkingSet64 / 1048576}MiB");
-            await Task.Delay(TimeSpan.FromSeconds(35));
-            host.Refresh();
-            var cpuAtRest = host.TotalProcessorTime;
-            await Task.Delay(3000);
-            host.Refresh();
-            Console.WriteLine($"Idle viewer: private={host.PrivateMemorySize64 / 1048576}MiB working={host.WorkingSet64 / 1048576}MiB browserExited={renderer.HasExited} CPU in 3s={(host.TotalProcessorTime-cpuAtRest).TotalMilliseconds}ms");
-            Check(renderer.HasExited, "The user-data profile must not retain an idle browser process");
+            await Task.Delay(TimeSpan.FromSeconds(33));
+            Check(!cacheTimer.IsEnabled, "Real 30-second trim fired");
         }
-        else Invoke("ReleaseIdleResources");
+        else Invoke("TrimIdleResources");
+        Check(!renderer.HasExited && browser.CoreWebView2.IsSuspended && browser.CoreWebView2.Source == "about:blank" &&
+            browserTimer.IsEnabled && ReferenceEquals(browser, window.FindName("ModelWebView")), "Blank model viewer survives cache trim");
+        Check(Element<FrameworkElement>("PdfWebView").Parent is null && Element<FrameworkElement>("SpreadsheetWebView").Parent is null,
+            "Cache trim releases other browser controllers");
+        var watch = Stopwatch.StartNew();
+        await Prepare(stl);
+        Console.WriteLine($"Warm STL after cache trim: {watch.ElapsedMilliseconds} ms");
+        Check(!cacheTimer.IsEnabled && !browserTimer.IsEnabled && !browser.CoreWebView2.IsSuspended &&
+            browser.CoreWebView2.BrowserProcessId == renderer.Id && View() == "ModelView" && Displayed() == stl,
+            "STL reuses the suspended browser and cancels both timers");
+        Invoke("TrimIdleResources");
+        Invoke("ReleaseIdleResources");
+        Check(ReferenceEquals(browser, window.FindName("ModelWebView")), "Stale timer cannot release an active viewer");
+        // Exercise the real dispatcher callback without keeping the test open for five minutes.
+        browserTimer.Interval = TimeSpan.FromMilliseconds(250);
+        window.HidePreview();
+        for (int i = 0; i < 100 && !renderer.HasExited; i++) await Task.Delay(75);
+        Check(renderer.HasExited && !cacheTimer.IsEnabled && !browserTimer.IsEnabled, "Long idle releases WebView2");
         Check(!ReferenceEquals(browser, window.FindName("ModelWebView")) && Field("_webEnvironmentTask").GetValue(window) is null &&
             Field("_pdfInitializationTask").GetValue(window) is null && Field("_modelInitializationTask").GetValue(window) is null &&
             Field("_spreadsheetInitializationTask").GetValue(window) is null, "Idle releases all three WebView controllers");
@@ -748,9 +768,29 @@ internal static class Program
             await Prepare(file);
             Check(View() == panel && Displayed() == file,
                 $"{panel} restarts after idle release: " + View() + " " + Element<TextBlock>("ErrorText").Text);
-            if (file == pdf) break;
+            browserTimer.Interval = TimeSpan.FromMinutes(5);
+            var expected = Element<Microsoft.Web.WebView2.Wpf.WebView2CompositionControl>(
+                file == stl ? "ModelWebView" : file == book ? "SpreadsheetWebView" : "PdfWebView");
             window.HidePreview();
-            Invoke("ReleaseIdleResources");
+            for (int i = 0; i < 80 && !(bool)Invoke("CanRetainBrowser")!; i++) await Task.Delay(50);
+            Invoke("TrimIdleResources");
+            Check(expected.Parent is not null && expected.CoreWebView2.IsSuspended &&
+                expected.CoreWebView2.Source == "about:blank", panel + " stays blank and suspended");
+            await Prepare(file);
+            Check(View() == panel && Displayed() == file && expected.Parent is not null &&
+                !expected.CoreWebView2.IsSuspended, panel + " resumes from suspension");
+            if (file == pdf)
+            {
+                await Prepare(zip);
+                window.HidePreview();
+                Check(!browserTimer.IsEnabled, "An archive does not extend the browser lifetime");
+                Invoke("TrimIdleResources");
+            }
+            else
+            {
+                window.HidePreview();
+                Invoke("ReleaseIdleResources");
+            }
             Check(Field("_webEnvironmentTask").GetValue(window) is null, "Next format starts its own environment");
         }
     }

@@ -2,8 +2,9 @@
 
 ## 1.3.15 — 2026-12-14
 
-- Fix 3D models, interactive PDFs and spreadsheets failing to reopen after the preview window had been closed for 30 seconds. QuickPreview still frees the browser processes while idle.
-- Test each viewer through the application's normal WebView2 startup path after releasing the previous browser.
+- Fix 3D models, interactive PDFs and spreadsheets failing to reopen after the preview window had been closed for 30 seconds. The loader path is now configured once per process.
+- Avoid another cold start after short breaks. Close the document immediately, clear caches at 30 seconds and keep at most one suspended, empty viewer for up to five minutes. Release it sooner under memory pressure.
+- Check repeated and rapid STL imports, the first WebGL frame and each viewer's normal startup path after a full shutdown.
 
 ## 1.3.14 — 2026-12-14
 

@@ -109,7 +109,7 @@ The [screenshot generator](tests/GithubScreenshots/README.md) uses synthetic fil
 - After two matching navigation steps, QuickPreview may prepare one nearby JPEG of up to 8 MiB on a local fixed drive. Prediction uses recent selections without querying Explorer for the next file. Selecting another item cancels unused work.
 - QuickPreview checks file metadata before reusing a result. The in-memory cache holds up to three rendered images or drawings within 128 MiB and up to eight parsed results within a separate 16 MiB. These limits exclude active views and WebView2.
 - The 3D viewer processes model data in batches while the window is still hidden. The first model can take longer to open while WebView2 starts.
-- Hiding the preview keeps up to two rendered results. After 30 seconds without reopening, QuickPreview clears both caches and releases the browser controls. Memory pressure can clear the caches earlier.
+- Hiding the preview keeps up to two rendered results. Closing a preview releases the document. After 30 seconds QuickPreview clears both caches. If the last preview used WebView2, one empty, suspended viewer can stay ready for up to five minutes from closing. Memory pressure can shorten this period.
 - Ordinary raster previews accept up to 64 megapixels and display up to 16 megapixels. The viewer indicates reduced resolution. Resource limits on worker processes do not provide a security sandbox.
 
 ## Build from source

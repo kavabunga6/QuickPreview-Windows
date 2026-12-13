@@ -128,7 +128,7 @@ public partial class MainWindow : Window
         ClosePreviewSearch();
         if (rebuildNavigation) ResetBrowsingSession();
         ResetComparison();
-        _cacheIdleTimer.Stop();
+        CancelIdleCleanup();
         TrimCachesIfNeeded();
         var retainImage = preserveWindow && IsVisible && ImageView.IsVisible &&
             PreviewImage.Source is not null && !_sourceSelected && IsOrdinaryRasterPreview(path);
@@ -273,6 +273,9 @@ public partial class MainWindow : Window
         _previewCancellation?.Cancel();
         _previewCancellation?.Dispose();
         _previewCancellation = null;
+        var lastViewer = _visualPreviewView == ModelView ? ModelWebView :
+            _visualPreviewView == PdfView ? PdfWebView :
+            _visualPreviewView == SpreadsheetView ? SpreadsheetWebView : null;
         ReleasePdfDocument();
         ReleaseSpreadsheetDocument();
         ResetRepresentations();
@@ -297,7 +300,7 @@ public partial class MainWindow : Window
         PreviewText.Clear();
         _navigationPaths.Clear();
         _navigationIndex = -1;
-        _cacheIdleTimer.Start();
+        ScheduleIdleCleanup(lastViewer);
         RecordResourceSample("hidden");
 
         if (restoreExplorerFocus)
