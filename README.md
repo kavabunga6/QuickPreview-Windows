@@ -113,6 +113,10 @@ The [screenshot generator](tests/GithubScreenshots/README.md) uses synthetic fil
 - Hiding the preview keeps up to two rendered results. Closing a preview releases the document. After 30 seconds QuickPreview clears both caches. If the last preview used WebView2, one empty, suspended viewer can stay ready for up to five minutes from closing. Memory pressure can shorten this period.
 - Ordinary raster previews accept up to 64 megapixels and display up to 16 megapixels. The viewer indicates reduced resolution. Resource limits on worker processes do not provide a security sandbox.
 
+## Source layout
+
+The root project builds the C# and XAML files under [src](src). [App](src/App) contains the WPF windows and application entry point. [Explorer](src/Explorer) tracks the selection and handles keyboard navigation. [Core](src/Core) routes requests, cancels outdated work and manages caches. [Viewers](src/Viewers) contains the format handlers. [Infrastructure](src/Infrastructure) manages file access, isolated workers and WebView2.
+
 ## Build from source
 
 The Rust worker decodes supported images, parses documents and archives, and checks 3D model complexity before rendering. WPF and WebView2 display the results.
@@ -122,6 +126,12 @@ Use the [.NET 6 SDK](https://dotnet.microsoft.com/download/dotnet/6.0) on Window
 ```powershell
 .\tools\Build-RustWorker.ps1
 dotnet build -c Release
+```
+
+Run the offscreen regression checks with WebView2 installed. Add `--browser-idle` to include idle shutdown and recovery.
+
+```powershell
+dotnet run --project tests/ReviewSmoke -c Release -- --browser --webm
 ```
 
 To package the self-contained installer, install [Inno Setup 6](https://jrsoftware.org/isinfo.php) and run the following command from the repository root.

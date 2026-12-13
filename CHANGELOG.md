@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Use one preview coordinator for cancellation, Explorer selection confirmation and presentation. Separate file loading from window updates.
+- Share WebView2 initialization and recovery across viewers. Keep playback state and WebM sessions separate from the window.
+- Organize application sources under `src` and run more regression tests against the application assembly.
+
 ## 1.3.16 — 2026-12-14
 
 - Play local WebM videos through WebView2 using QuickPreview's existing pause, seek, mute and volume controls. The Windows player remains available when WebView2 cannot start.

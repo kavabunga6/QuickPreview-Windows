@@ -9,9 +9,9 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../../WorkerPipe.cs" Link="WorkerPipe.cs" />
-    <Compile Include="../../WorkerProcess.cs;../../WorkerWorkspace.cs;../../PreviewDecodePriority.cs;../../IsolatedPreviewWorker.cs" />
-    <Compile Include="../../FolderPreviewService.cs;../../PreviewBitmapTransport.cs;../../RenderedPreviewCache.cs" />
-    <Compile Include="../../NativePayloadCache.cs;../../RustPreviewBackend*.cs;../../RustPdfPreview.cs;../../NativePdfPreview.cs" />
+    <Compile Include="../../src/Infrastructure/Workers/WorkerPipe.cs" Link="WorkerPipe.cs" />
+    <Compile Include="../../src/Infrastructure/Workers/WorkerProcess.cs;../../src/Infrastructure/Workers/WorkerWorkspace.cs;../../src/Infrastructure/Workers/PreviewDecodePriority.cs;../../src/Infrastructure/Workers/IsolatedPreviewWorker.cs" />
+    <Compile Include="../../src/Viewers/Files/FolderPreviewService.cs;../../src/Infrastructure/Workers/PreviewBitmapTransport.cs;../../src/Core/Caching/RenderedPreviewCache.cs" />
+    <Compile Include="../../src/Core/Caching/NativePayloadCache.cs;../../src/Infrastructure/Workers/RustPreviewBackend*.cs;../../src/Infrastructure/Workers/RustPdfPreview.cs;../../src/Viewers/Pdf/NativePdfPreview.cs" />
   </ItemGroup>
 </Project>

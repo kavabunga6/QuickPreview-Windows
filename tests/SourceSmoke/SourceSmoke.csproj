@@ -4,10 +4,10 @@
     <ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../../SourcePreviewService.cs" Link="SourcePreviewService.cs" />
-    <Compile Include="../../ZipDirectoryGuard.cs" Link="ZipDirectoryGuard.cs" />
-    <Compile Include="../../FolderPreviewService.cs" Link="FolderPreviewService.cs" />
-    <Compile Include="../../FormatCatalog.cs" Link="FormatCatalog.cs" />
+    <Compile Include="../../src/Viewers/Text/SourcePreviewService.cs" Link="SourcePreviewService.cs" />
+    <Compile Include="../../src/Infrastructure/Files/ZipDirectoryGuard.cs" Link="ZipDirectoryGuard.cs" />
+    <Compile Include="../../src/Viewers/Files/FolderPreviewService.cs" Link="FolderPreviewService.cs" />
+    <Compile Include="../../src/Core/Preview/FormatCatalog.cs" Link="FormatCatalog.cs" />
     <PackageReference Include="System.Text.Encoding.CodePages" Version="8.0.0" />
   </ItemGroup>
 </Project>
