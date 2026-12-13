@@ -775,8 +775,8 @@ internal static partial class Program
         foreach (var name in new[] { "ModelWebView", "PdfWebView", "SpreadsheetWebView", "VideoWebView" })
         {
             var control = Element<FrameworkElement>(name);
-            var host = Invoke("BrowserFor", control)!;
-            Check(control.Parent is null && host.GetType().GetField("_initialization", Flags)!.GetValue(host) is null,
+            var host = (BrowserHost)Invoke("BrowserFor", control)!;
+            Check(control.Parent is null && host.Control.CoreWebView2 is null,
                 name + " stays detached until needed");
         }
         foreach (var (file, panel) in new[] { (stl, "ModelView"), (book, "SpreadsheetView"), (pdf, "PdfView") })
@@ -879,32 +879,37 @@ internal static partial class Program
     private static async Task BrowserFailuresAsync()
     {
         var old = Element<FrameworkElement>("PdfWebView");
-        var host = Invoke("BrowserFor", old)!;
-        var initialization = host.GetType().GetField("_initialization", Flags)!;
+        var host = (BrowserHost)Invoke("BrowserFor", old)!;
         using var cancel = new CancellationTokenSource();
         cancel.Cancel();
 
-        async Task<TaskCompletionSource> CancelStartAsync(FrameworkElement browser)
+        async Task<TaskCompletionSource> CancelStartAsync()
         {
             var pending = new TaskCompletionSource();
-            initialization.SetValue(host, pending.Task);
-            try { await (Task)Invoke("EnsureBrowserAsync", browser, cancel.Token)!; }
-            catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
-            Check(ReferenceEquals(initialization.GetValue(host), pending.Task), "Canceling a file preserves pending browser initialization");
+            var starts = 0;
+            async Task WaitAsync()
+            {
+                try { await host.EnsureAsync(_ => { starts++; return pending.Task; }, cancel.Token); }
+                catch (OperationCanceledException) when (cancel.IsCancellationRequested) { return; }
+                throw new InvalidOperationException("The cancelled request continued waiting for a browser");
+            }
+            await WaitAsync();
+            await WaitAsync();
+            Check(starts == 1, "Canceling a file preserves pending browser initialization");
             return pending;
         }
 
-        var stale = await CancelStartAsync(old);
-        host.GetType().GetMethod("Reset", Flags)!.Invoke(host, null);
-        var current = Element<FrameworkElement>("PdfWebView");
-        var active = await CancelStartAsync(current);
+        var stale = await CancelStartAsync();
+        host.Reset();
+        var current = host.Control;
+        var active = await CancelStartAsync();
         stale.SetException(new InvalidOperationException("Superseded startup failed"));
         await Dispatcher.Yield(DispatcherPriority.Background);
-        Check(old != current && current == Element<FrameworkElement>("PdfWebView") &&
-            ReferenceEquals(initialization.GetValue(host), active.Task), "A late failure cannot reset the next controller");
+        Check(old != current && current == host.Control && current == Element<FrameworkElement>("PdfWebView"),
+            "A late failure cannot reset the next controller");
         active.SetException(new InvalidOperationException("Simulated failure"));
         await Dispatcher.Yield(DispatcherPriority.Background);
-        Check(initialization.GetValue(host) is null && current != Element<FrameworkElement>("PdfWebView"),
+        Check(current != host.Control && host.Control == Element<FrameworkElement>("PdfWebView"),
             "A failed browser is replaced before the next request");
     }
 

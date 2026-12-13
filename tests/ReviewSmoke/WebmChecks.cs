@@ -2,7 +2,6 @@ using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Threading;
 using Microsoft.Web.WebView2.Core;
 using QuickPreview;
 using Browser = Microsoft.Web.WebView2.Wpf.WebView2CompositionControl;
@@ -91,6 +90,15 @@ internal static partial class Program
             return core;
         }
 
+        async Task ReleaseAfterSuspendAsync()
+        {
+            // The test forces the five-minute timer. Wait for the compositor
+            // to suspend before disposing the controller.
+            for (int i = 0; i < 80 && !(bool)Invoke("CanRetainBrowser")!; i++) await Task.Delay(50);
+            Check((bool)Invoke("CanRetainBrowser")!, "Idle WebM controller is blank and suspended");
+            Invoke("ReleaseIdleResources");
+        }
+
         try
         {
             foreach (var clip in new[] { vp8, vp9 })
@@ -157,18 +165,17 @@ internal static partial class Program
             window.HidePreview();
             Check(!media.IsPlaying && !media.HasWebm && Displayed() is null,
                 "Hide clears media state");
-            for (int i = 0; i < 80 && !(bool)Invoke("CanRetainBrowser")!; i++) await Task.Delay(50);
-            Check((bool)Invoke("CanRetainBrowser")!, "Idle WebM controller is blank and suspended");
-            Invoke("ReleaseIdleResources");
+            await ReleaseAfterSuspendAsync();
             Check(old.Parent is null && !ReferenceEquals(old, Viewer()), "Idle cleanup disposes the video viewer");
             await PlayAsync(vp9);
+            HideController();
+            window.HidePreview();
+            await ReleaseAfterSuspendAsync();
         }
         finally
         {
             HideController();
             window.HidePreview();
-            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
-            Invoke("ReleaseIdleResources");
             volume.Value = originalVolume;
         }
     }
