@@ -4,10 +4,10 @@ namespace QuickPreview;
 
 internal sealed record RenderedPreviewKey(string Kind, string Path, long Length, long ModifiedUtcTicks, long CreatedUtcTicks);
 
-/// <summary>Two recent decoded previews; no source handles or decoder processes are retained.</summary>
+/// <summary>Recent decoded previews; no source handles or decoder processes are retained.</summary>
 internal sealed class RenderedPreviewCache
 {
-    internal static readonly RenderedPreviewCache Shared = new();
+    internal static readonly RenderedPreviewCache Shared = new(maximumEntries: 3);
     private static readonly TimeSpan MetadataBudget = TimeSpan.FromMilliseconds(100);
     private readonly object _sync = new();
     private readonly LinkedList<Entry> _recent = new();
@@ -35,7 +35,7 @@ internal sealed class RenderedPreviewCache
                 workerToken.ThrowIfCancellationRequested();
                 var info = new FileInfo(fullPath);
                 info.Refresh();
-                if (!info.Exists || (info.Attributes & FileAttributes.Directory) != 0) return null;
+                if (!info.Exists || (info.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0) return null;
                 var key = new RenderedPreviewKey(kind, fullPath, info.Length, info.LastWriteTimeUtc.Ticks, info.CreationTimeUtc.Ticks);
                 workerToken.ThrowIfCancellationRequested();
                 return key;

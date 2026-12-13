@@ -1,5 +1,19 @@
 # Read-only photo folder timing
 
+The comparison also accepts `--dwell-ms 30` (rapid browsing) or `--dwell-ms 450`
+(a pause after each ready frame, allowing bounded idle prefetch). Apply the same
+value and file count to both implementations. Test-only 5 ms telemetry reports
+host/observed-worker CPU and sampled working sets; it matches the supplied
+worker's exact path. Use a uniquely named worker copy. RSS sampling can miss
+short peaks; host CPU includes monitor cost. Explorer CPU covers its entire
+process, including other windows.
+
+In Explorer mode, COM SelectItem drives the owned window. If the tested App has
+the passive-arrow callback, the harness invokes that same callback after selection;
+actual WinEvents are separately counted. This models the app's arrow-wake path,
+without SendInput or a global keyboard hook. Physical keyboard/hook dispatch and
+monitor scanout are excluded. It is not a hardware-key-to-screen measurement.
+
 ```powershell
 dotnet run --project tests/PhotoFolderPerformanceSmoke -c Release -- --folder <local-folder> --backend rust --count 16 --service-count 4 --out artifacts/photo-folder-rust
 dotnet run --project tests/PhotoFolderPerformanceSmoke -c Release -- --folder <same-folder> --backend off --count 16 --service-count 4 --out artifacts/photo-folder-managed

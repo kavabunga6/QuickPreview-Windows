@@ -280,9 +280,11 @@ internal static class Program
         var a = Path.Combine(root, "Cache-A-detailed.png");
         var b = Path.Combine(root, "Cache-B-small.png");
         var c = Path.Combine(root, "Cache-C-large.png");
+        var d = Path.Combine(root, "Cache-D-small.png");
         File.Copy(fixtures[2].Path, a, overwrite: true);
         File.Copy(fixtures[0].Path, b, overwrite: true);
         File.Copy(fixtures[3].Path, c, overwrite: true);
+        File.Copy(fixtures[0].Path, d, overwrite: true);
         async Task<BitmapSource> Load(string path, CancellationToken token = default)
         {
             var result = await CallAsync(NativeImages, "LoadAsync", path, token);
@@ -312,8 +314,10 @@ internal static class Program
         using (var unlocked = new FileStream(a, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
             Check(unlocked.CanWrite, "Cached images retain no source-file lock");
         _ = await Load(c);
-        Check(ReferenceEquals(originalA, await Load(a)), "Loading C retains recently used A in the two-image cache");
-        Check(!ReferenceEquals(originalB, await Load(b)), "Loading C evicts least-recently-used B and B decodes again");
+        Check(ReferenceEquals(originalA, await Load(a)), "Loading C retains recently used A in the three-image cache");
+        Check(ReferenceEquals(originalB, await Load(b)), "Current, previous and next images fit in the shared byte budget");
+        _ = await Load(a); _ = await Load(c); _ = await Load(d);
+        Check(!ReferenceEquals(originalB, await Load(b)), "A fourth result evicts least-recently-used B and B decodes again");
 
         var oldModified = File.GetLastWriteTimeUtc(a);
         WritePng(BitmapSource.Create(2, 1, 96, 96, PixelFormats.Bgra32, null,
@@ -337,7 +341,7 @@ internal static class Program
         {
             Fixture = fixtures[2].Name, Bytes = new FileInfo(fixtures[2].Path).Length,
             CachedLoadMs = Summarize(cachedLoad), DecoderGateHeldDuringSamples = true,
-            Capacity = "two images, 128 MiB production budget"
+            Capacity = "up to three images, 128 MiB production budget"
         });
         Console.WriteLine("CACHE=" + JsonSerializer.Serialize(CacheMeasurements[^1]));
         ClearImageCache();

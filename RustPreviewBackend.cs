@@ -11,7 +11,7 @@ internal sealed record RustTextPreview(string Text, string Summary, bool IsTrunc
 internal sealed record RustPdfFrame(BitmapSource Image, uint PageCount, uint PageIndex, string Summary);
 
 /// <summary>Optional native backend. Unsupported handlers retain their existing preview path.</summary>
-internal static class RustPreviewBackend
+internal static partial class RustPreviewBackend
 {
     internal static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
     internal static string? Executable
@@ -27,8 +27,13 @@ internal static class RustPreviewBackend
     }
     internal static bool IsAvailable => Executable is not null;
 
-    internal static Task<JsonDocument?> TryPayloadAsync(string kind, string path, CancellationToken token) =>
-        RunAsync(kind, path, null, (directory, _) => ReadPayload(directory), token);
+    internal static Task<JsonDocument?> TryPayloadAsync(string kind, string path, CancellationToken token)
+    {
+        if (token.IsCancellationRequested) return Task.FromCanceled<JsonDocument?>(token);
+        return !IsAvailable ? Task.FromResult<JsonDocument?>(null) :
+            NativePayloadCache.Shared.GetOrCreateBytesAsync(kind, path,
+                cancellation => RunAsync(kind, path, null, (directory, _) => ReadPayloadBytes(directory), cancellation), token);
+    }
 
     internal static async Task<RustTextPreview?> TryTextAsync(string kind, string path, CancellationToken token)
     {
@@ -42,22 +47,8 @@ internal static class RustPreviewBackend
         return result;
     }
 
-    internal static async Task<RenderedPreview?> TryImageAsync(string kind, string path, CancellationToken token)
-    {
-        if (!IsAvailable) return null;
-        var key = await RenderedPreviewCache.CreateKeyAsync("rust:" + kind, path, token);
-        token.ThrowIfCancellationRequested();
-        if (key is not null && RenderedPreviewCache.Shared.TryGet(key, out var cached))
-        {
-            token.ThrowIfCancellationRequested();
-            return cached;
-        }
-        var result = await RunAsync(kind, path, null, (directory, status) =>
-            new RenderedPreview(PreviewBitmapTransport.Read(Path.Combine(directory, "preview.bgra"), token), status.Summary), token);
-        if (result is not null) await RenderedPreviewCache.Shared.StoreIfCurrentAsync(key, result, token);
-        token.ThrowIfCancellationRequested();
-        return result;
-    }
+    internal static Task<RenderedPreview?> TryImageAsync(string kind, string path, CancellationToken token) =>
+        TryImageCoreAsync(kind, path, token, prefetch: false);
 
     internal static Task<RustPdfFrame?> TryPdfAsync(string path, uint pageIndex, CancellationToken token) =>
         RunAsync("pdf", path, new { PageIndex = pageIndex }, (directory, status) =>
@@ -72,16 +63,21 @@ internal static class RustPreviewBackend
         }, token);
 
     private static Task<T?> RunAsync<T>(string kind, string path, object? request,
-        Func<string, RustPreviewStatus, T> read, CancellationToken token) where T : class =>
-        Task.Run(() => RunCoreAsync(kind, path, request, read, token), token);
+        Func<string, RustPreviewStatus, T> read, CancellationToken token, bool prefetch = false) where T : class =>
+        Task.Run(() => RunCoreAsync(kind, path, request, read, token, prefetch), token);
 
     private static async Task<T?> RunCoreAsync<T>(string kind, string path, object? request,
-        Func<string, RustPreviewStatus, T> read, CancellationToken token) where T : class
+        Func<string, RustPreviewStatus, T> read, CancellationToken token, bool prefetch) where T : class
     {
         token.ThrowIfCancellationRequested();
         var executable = Executable;
         if (executable is null) return null;
-        await IsolatedPreviewWorker.WorkerGate.WaitAsync(token).ConfigureAwait(false);
+        using var priority = prefetch ? null : PreviewDecodePriority.EnterForeground();
+        if (prefetch)
+        {
+            if (PreviewDecodePriority.HasForeground || !IsolatedPreviewWorker.WorkerGate.Wait(0)) return null;
+        }
+        else await IsolatedPreviewWorker.WorkerGate.WaitAsync(token).ConfigureAwait(false);
         var root = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "QuickPreview", "rust-renders"));
         var directory = Path.GetFullPath(Path.Combine(root, Guid.NewGuid().ToString("N")));
         try
@@ -147,5 +143,16 @@ internal static class RustPreviewBackend
             throw new InvalidDataException("Rust-модуль не вернул допустимые данные предпросмотра.");
         using var stream = File.OpenRead(path);
         return JsonDocument.Parse(stream, new JsonDocumentOptions { MaxDepth = 64 });
+    }
+
+    private static byte[] ReadPayloadBytes(string directory)
+    {
+        var path = Path.Combine(directory, "payload.json");
+        if (!File.Exists(path) || new FileInfo(path).Length > 16 * 1024 * 1024)
+            throw new InvalidDataException("Rust-модуль не вернул допустимые данные предпросмотра.");
+        var bytes = File.ReadAllBytes(path);
+        if (bytes.Length > 16 * 1024 * 1024)
+            throw new InvalidDataException("Превышен бюджет данных предпросмотра.");
+        return bytes;
     }
 }

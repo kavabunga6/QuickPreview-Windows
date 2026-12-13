@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased — selection latency and bounded prefetch
+
+- Wake selection reads from passive Explorer arrows and briefly coalesced selection events, without consuming keys or increasing idle polling. Preserve the sustained-read budget and origin/tab/focus guards.
+- Start isolated selections immediately for all preview types; retain the repeat delay for bursts and bypass it for cached candidates.
+- Cache up to three decoded images within the existing 128 MiB budget. After two matching moves and a 250 ms pause, prepare one predicted local JPEG; skip large/reparse/offline inputs, never queue ahead of a requested decoder, and cancel on selection, Hide or minimize.
+- Cache eight native document/archive/spreadsheet/text payloads within 16 MiB, with independent JSON ownership and source-version checks. Do not retain unsupported, failed, canceled or changed results.
+- Preserve full-resolution JPEG pixels, alpha, EXIF orientation and immediate 100% viewing. Reduced JPEG first-frame prototypes were rejected by strict detail-quality checks and are not enabled.
+- Add comparison and quality/scheduling/cache regressions. See [measurements and limitations](docs/PREVIEW_OPTIMIZATION_2026-12-13.md).
+
 ## 1.3.13 — 2026-12-09
 
 - Add a contained Rust worker for image/SVG decoding, native PDF pages, archive metadata, Office/OpenDocument and spreadsheet parsing, text/source data and technical inspection. Keep explicit fallbacks for unsupported variants.

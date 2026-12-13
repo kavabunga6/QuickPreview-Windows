@@ -26,6 +26,7 @@ internal static class Program
     private static Options _options = null!;
     private static MainWindow? _window;
     private static int _exit;
+    private static object? _browseTelemetry;
 
     [STAThread]
     private static int Main(string[] arguments)
@@ -65,8 +66,9 @@ internal static class Program
                         "Read-only photo folder in exclusively owned new Explorer HWND. No file copies/screenshots/names/pixels in report. COM SelectItem drives native WinEvents and production App timers/poll; no direct preview Update calls or keyboard injection. Measures selection request to WPF frame with Explorer foreground." :
                         "Read-only top-level image folder. No copies, screenshots, file names or original pixel values in report. Production update method; native Explorer key/selection latency is excluded.",
                     Timing = "First WPF composition callback with visible requested image, matching header and new bitmap identity; request starts before production navigation/update. ImageAssignedMs separately records source assignment. This is a composition proxy, not a physical display measurement.",
+                    SelectionDrive = "Explorer mode uses COM SelectItem on the exclusively owned Explorer plus the production passive-arrow wake callback when present. Actual native WinEvents are separately counted. No SendInput/global hook injection; physical keyboard/hook dispatch latency is excluded.",
                     CachePolicy = "UI retains the production two-entry cache; independent service measurements clear it before every decode. Source hashes are read before tests, so no cold OS-cache claim.",
-                    Checks, Frames, Services, CacheSamples, Errors
+                    _options.DwellMs, BrowseTelemetry = _browseTelemetry, Checks, Frames, Services, CacheSamples, Errors
                 };
                 File.WriteAllText(Path.Combine(_options.Output, "result.json"), JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true }));
                 Console.WriteLine($"RESULT: {_options.Backend}; frames={Frames.Count}; services={Services.Count}; checks={Checks.Count}; errors={Errors.Count}");
@@ -92,12 +94,15 @@ internal static class Program
         using (var explorer = _options.Explorer ? await PhotoExplorerSession.OpenAsync(application, _window, _options.Folder) : null)
         {
             if (explorer is not null) Check(explorer.OwnsNewWindow, "Only a newly created Explorer HWND is owned; pre-existing windows were ignored before folder matching.");
+            using var telemetry = new BrowseTelemetry(_options.Worker, explorer?.Handle ?? IntPtr.Zero);
             for (var index = 0; index < paths.Length; index++)
                 await FrameAsync(paths[index], index, index == 0 ? "first-opening" : "neighbor-update", index == 0, explorer);
             // Back/forth on the same pair tests actual image cache through the window.
             await FrameAsync(paths[^2], paths.Length - 2, "cached-back", false, explorer);
             await FrameAsync(paths[^1], paths.Length - 1, "cached-forward", false, explorer);
             _window.HidePreview();
+            await Task.Delay(100);
+            _browseTelemetry = await telemetry.FinishAsync();
         }
         for (var index = 0; index < Math.Min(paths.Length, _options.ServiceCount); index++)
         {
@@ -169,7 +174,7 @@ internal static class Program
             HostCpuMs = (host.TotalProcessorTime - cpu).TotalMilliseconds, AllocatedMiB = (GC.GetTotalAllocatedBytes(false) - allocated) / 1048576d,
             Gen0Collections = GC.CollectionCount(0) - gc0, Gen2Collections = GC.CollectionCount(2) - gc2 });
         Console.WriteLine($"FRAME #{index} {phase}: {bitmap.PixelWidth}x{bitmap.PixelHeight}; visible={visible:F2}ms; assigned={probe.ImageAssignedMs:F2}ms; dispatcherGap={probe.MaximumDispatcherGapMs:F2}ms");
-        await Task.Delay(30);
+        await Task.Delay(_options.DwellMs);
     }
 
     private static void ValidateBitmap(BitmapSource bitmap)
@@ -248,11 +253,11 @@ internal static class Program
         [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr handle);
     }
 
-    private sealed record Options(string Folder, string Backend, string Worker, int Count, int ServiceCount, string Output, bool Explorer)
+    private sealed record Options(string Folder, string Backend, string Worker, int Count, int ServiceCount, string Output, bool Explorer, int DwellMs)
     {
         internal static Options Parse(string[] args)
         {
-            string? folder = null, worker = null, output = null; var backend = "rust"; var count = 16; var serviceCount = 4; var explorer = false;
+            string? folder = null, worker = null, output = null; var backend = "rust"; var count = 16; var serviceCount = 4; var explorer = false; var dwellMs = 30;
             for (var index = 0; index < args.Length; index++)
             {
                 if (args[index] == "--explorer") { explorer = true; continue; }
@@ -266,6 +271,7 @@ internal static class Program
                     case "--out": output = Path.GetFullPath(value); break;
                     case "--count": count = Math.Clamp(int.Parse(value), 2, 256); break;
                     case "--service-count": serviceCount = Math.Clamp(int.Parse(value), 0, 256); break;
+                    case "--dwell-ms": dwellMs = Math.Clamp(int.Parse(value), 0, 2000); break;
                     default: throw new ArgumentException("Unknown option.");
                 }
             }
@@ -273,7 +279,7 @@ internal static class Program
             if (backend is not ("rust" or "off")) throw new ArgumentException("--backend must be rust or off.");
             worker ??= Path.Combine(AppContext.BaseDirectory, "QuickPreview.ImageWorker.exe");
             output ??= Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../..", "artifacts", DateTime.UtcNow.ToString("yyyyMMdd-HHmmss") + "-" + backend));
-            return new(folder, backend, worker, count, serviceCount, output, explorer);
+            return new(folder, backend, worker, count, serviceCount, output, explorer, dwellMs);
         }
     }
 }

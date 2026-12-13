@@ -27,6 +27,7 @@ public partial class App : System.Windows.Application
     private bool _originWasForeground;
     private long _nextSelectionReadAt;
     private long _lastSelectionReadAt = -120;
+    private long? _lastSelectionEventReadAt;
     private long _lastSelectionChangeAt;
     private string? _lastObservedSelection;
     private int _visibilityEpoch;
@@ -78,6 +79,7 @@ public partial class App : System.Windows.Application
         _keyboardHook = new GlobalKeyboardHook();
         _keyboardHook.SpacePressed += TogglePreview;
         _keyboardHook.NavigateRequested += direction => _previewWindow?.Navigate(direction);
+        _keyboardHook.ExplorerNavigationObserved += WakeAfterExplorerNavigation;
         _keyboardHook.CloseRequested += () =>
         {
             _openRequested = false;
@@ -245,6 +247,7 @@ public partial class App : System.Windows.Application
         _lastObservedSelection = null;
         _lastSelectionChangeAt = _selectionClock.ElapsedMilliseconds;
         _lastSelectionReadAt = _lastSelectionChangeAt - 120;
+        _lastSelectionEventReadAt = null;
         _nextSelectionReadAt = 0;
         _selectionEventPending = false;
         _selectionWakeTimer?.Stop();
@@ -274,9 +277,7 @@ public partial class App : System.Windows.Application
             _nextSelectionReadAt = 0;
         }
         if (_selectionReadInFlight || startedAt < _nextSelectionReadAt) return;
-        _selectionReadInFlight = true;
-        _selectionEventPending = false;
-        _lastSelectionReadAt = startedAt;
+        BeginSelectionRead(startedAt);
         _selectionWakeTimer?.Stop();
         _ = ReadExplorerSelectionAsync(GetForegroundWindow(), ExplorerSelectionService.OriginGeneration,
             _visibilityEpoch, startedAt);
@@ -302,8 +303,7 @@ public partial class App : System.Windows.Application
             }
             // Keep fast following for 600ms after a change; unchanged browsing
             // idles at 360ms, while z-order protection still runs every120ms.
-            _nextSelectionReadAt = startedAt +
-                (_selectionClock.ElapsedMilliseconds - _lastSelectionChangeAt < 600 ? 120 : 360);
+            SetNextSelectionPoll(_selectionClock.ElapsedMilliseconds);
             if (string.IsNullOrWhiteSpace(selectedPath)) return;
             if (CanApplySelection(foreground, generation, visibility))
             {
@@ -343,9 +343,7 @@ public partial class App : System.Windows.Application
                 ? Stopwatch.GetTimestamp() - (long)(age * (double)Stopwatch.Frequency / 1000)
                 : Stopwatch.GetTimestamp();
 #endif
-            _lastSelectionChangeAt = _selectionClock.ElapsedMilliseconds;
-            _selectionEventPending = true;
-            _nextSelectionReadAt = Math.Max(_lastSelectionChangeAt, _lastSelectionReadAt + 120);
+            QueueSelectionEvent(_selectionClock.ElapsedMilliseconds);
             ScheduleSelectionWake();
         }
         catch (Exception exception)
@@ -353,6 +351,49 @@ public partial class App : System.Windows.Application
             // Managed exceptions must not cross a native event callback boundary.
             Debug.WriteLine($"QuickPreview selection notification: {exception.GetType().Name}");
         }
+    }
+
+    private void QueueSelectionEvent(long occurredAt)
+    {
+        _lastSelectionChangeAt = occurredAt;
+        // A newly selected item must not wait behind an unrelated fallback
+        // poll. Coalesce one gesture's duplicate events briefly; once actual
+        // event-driven reads begin, held arrows retain the 120ms RPC budget.
+        // Do not push an already queued deadline out with every notification.
+        if (!_selectionEventPending)
+            _nextSelectionReadAt = _lastSelectionEventReadAt is { } previous
+                ? Math.Max(occurredAt + 20, previous + 120)
+                : occurredAt + 20;
+        _selectionEventPending = true;
+    }
+
+    private void WakeAfterExplorerNavigation(IntPtr foreground, int generation, long observedAt)
+    {
+        if (_shuttingDown || _previewWindow is not { IsVisible: true } ||
+            generation != ExplorerSelectionService.OriginGeneration || GetForegroundWindow() != foreground ||
+            !GlobalKeyboardHook.CanObserveExplorerNavigation(foreground)) return;
+#if DEBUG
+        _debugSelectionEventAt = observedAt;
+#endif
+        QueueSelectionEvent(_selectionClock.ElapsedMilliseconds);
+        ScheduleSelectionWake();
+    }
+
+    private void BeginSelectionRead(long startedAt)
+    {
+        _selectionReadInFlight = true;
+        if (_selectionEventPending) _lastSelectionEventReadAt = startedAt;
+        _selectionEventPending = false;
+        _lastSelectionReadAt = startedAt;
+    }
+
+    private void SetNextSelectionPoll(long completedAt)
+    {
+        var fallbackAt = _lastSelectionReadAt + (completedAt - _lastSelectionChangeAt < 600 ? 120 : 360);
+        // An event can arrive while a slow fallback read is in flight. Its
+        // earlier deadline must survive that read completing.
+        _nextSelectionReadAt = _selectionEventPending
+            ? Math.Min(_nextSelectionReadAt, fallbackAt) : fallbackAt;
     }
 
     private void ScheduleSelectionWake()

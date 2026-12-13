@@ -41,6 +41,7 @@ public partial class MainWindow
             if (preview is null) return false;
             token.ThrowIfCancellationRequested();
             ShowBitmap(preview.Image, preview.Summary);
+            ScheduleImagePrefetch(path, kind);
             return true;
         }
         if (SpreadsheetPreviewService.Supports(path))

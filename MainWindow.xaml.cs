@@ -114,6 +114,7 @@ public partial class MainWindow : Window
     private async Task ShowPreviewAsync(string path, bool rebuildNavigation, bool activateWindow = true,
         bool preserveWindow = false, bool preferSource = false)
     {
+        CancelImagePrefetch();
         var retainImage = preserveWindow && IsVisible && ImageView.IsVisible &&
             PreviewImage.Source is not null && !_sourceSelected && IsOrdinaryRasterPreview(path);
         _previewCancellation?.Cancel();
@@ -235,9 +236,10 @@ public partial class MainWindow : Window
 
     private void HidePreviewCore(bool restoreFocus)
     {
+        CancelImagePrefetch();
         DebugCancelPreview();
         ClearPendingImageHeader();
-        _lastRasterNavigationAt = null;
+        _lastNavigationAt = null;
         ResetImageSizingSession();
         var restoreExplorerFocus = restoreFocus && IsVisible && ExplorerSelectionService.HasOriginWindow;
         _presentationPending = false;

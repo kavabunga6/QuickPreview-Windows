@@ -1,0 +1,62 @@
+[
+  {
+    "Mode": "fast",
+    "Side": "before",
+    "Frames": 30,
+    "MedianMs": 428.62,
+    "P95Ms": 670.5,
+    "MaxMs": 734.66,
+    "HostCPUms": 1710.94,
+    "WorkerCPUms": 1140.62,
+    "ExplorerCPUms": 210.94,
+    "HostPeakMiB": 382.68,
+    "WorkerPeakMiB": 47.77,
+    "Workers": "16/16",
+    "Passed": true
+  },
+  {
+    "Mode": "fast",
+    "Side": "after",
+    "Frames": 30,
+    "MedianMs": 335.62,
+    "P95Ms": 607.02,
+    "MaxMs": 725.02,
+    "HostCPUms": 1671.88,
+    "WorkerCPUms": 1148.44,
+    "ExplorerCPUms": 148.44,
+    "HostPeakMiB": 442.89,
+    "WorkerPeakMiB": 47.75,
+    "Workers": "16/16",
+    "Passed": true
+  },
+  {
+    "Mode": "paused",
+    "Side": "before",
+    "Frames": 22,
+    "MedianMs": 511.37,
+    "P95Ms": 792.51,
+    "MaxMs": 858.7,
+    "HostCPUms": 2312.5,
+    "WorkerCPUms": 875.0,
+    "ExplorerCPUms": 195.31,
+    "HostPeakMiB": 419.69,
+    "WorkerPeakMiB": 47.63,
+    "Workers": "12/12",
+    "Passed": true
+  },
+  {
+    "Mode": "paused",
+    "Side": "after",
+    "Frames": 22,
+    "MedianMs": 186.2,
+    "P95Ms": 397.78,
+    "MaxMs": 522.45,
+    "HostCPUms": 1773.44,
+    "WorkerCPUms": 906.25,
+    "ExplorerCPUms": 132.81,
+    "HostPeakMiB": 456.79,
+    "WorkerPeakMiB": 47.68,
+    "Workers": "14/13",
+    "Passed": true
+  }
+]

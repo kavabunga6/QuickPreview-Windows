@@ -5,6 +5,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Threading;
 
 namespace QuickPreview;
 
@@ -26,10 +27,12 @@ internal sealed class GlobalKeyboardHook : IDisposable
     private readonly LowLevelKeyboardProc _callback;
     private IntPtr _hook;
     private readonly HashSet<uint> _consumedKeys = new();
+    private bool _explorerNavigationWakeQueued;
 
     public event Action? SpacePressed;
     internal ExplorerSpaceGesture? DispatchedSpaceGesture { get; private set; }
     public event Action<NavigationDirection>? NavigateRequested;
+    internal event Action<IntPtr, int, long>? ExplorerNavigationObserved;
     public event Action? CloseRequested;
 
     public GlobalKeyboardHook() => _callback = HookCallback;
@@ -92,6 +95,7 @@ internal sealed class GlobalKeyboardHook : IDisposable
 
                 if (_consumedKeys.Contains(key))
                     return new IntPtr(1);
+
             }
 
             if (isDown && key == VkEscape)
@@ -128,11 +132,48 @@ internal sealed class GlobalKeyboardHook : IDisposable
 
                 if (_consumedKeys.Contains(key))
                     return new IntPtr(1);
+
+                ObserveExplorerNavigation();
             }
         }
 
         return CallNextHookEx(_hook, code, wParam, lParam);
     }
+
+    private void ObserveExplorerNavigation()
+    {
+        if (_explorerNavigationWakeQueued || ExplorerNavigationObserved is null || HasModifiers() ||
+            System.Windows.Application.Current.MainWindow is not { IsVisible: true }) return;
+        var foreground = GetForegroundWindow();
+        // This is a passive wake only. Keep Shell/COM and focus checks outside
+        // the low-level callback, and let Explorer receive the original key.
+        if (foreground == IntPtr.Zero || ExplorerSelectionService.OriginIdentity?.FrameWindow != foreground) return;
+        var generation = ExplorerSelectionService.OriginGeneration;
+#if DEBUG
+        var observedAt = Stopwatch.GetTimestamp();
+#else
+        const long observedAt = 0;
+#endif
+        _explorerNavigationWakeQueued = true;
+        try
+        {
+            System.Windows.Application.Current.Dispatcher.BeginInvoke(new Action(() =>
+            {
+                _explorerNavigationWakeQueued = false;
+                ExplorerNavigationObserved?.Invoke(foreground, generation, observedAt);
+            }), DispatcherPriority.Background);
+        }
+        catch
+        {
+            _explorerNavigationWakeQueued = false;
+            throw;
+        }
+    }
+
+    internal static bool CanObserveExplorerNavigation(IntPtr foreground) =>
+        !HasModifiers() && System.Windows.Application.Current.MainWindow is { IsVisible: true } &&
+        ExplorerSelectionService.IsOriginWindow(foreground) && ExplorerSelectionService.IsOriginTabActive &&
+        !NativeInputHasFocus(foreground);
 
     private static bool CanHandleSpace()
     {

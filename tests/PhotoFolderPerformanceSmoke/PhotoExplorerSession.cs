@@ -101,6 +101,16 @@ internal sealed class PhotoExplorerSession : IDisposable
             item = ((dynamic)_folder!).ParseName(Path.GetFileName(path));
             if (item is null) throw new InvalidOperationException("Selected file was not found in the owned Explorer folder.");
             ((dynamic)_document!).SelectItem(item, 0x1 | 0x4 | 0x8 | 0x10);
+            // Model the production passive-arrow notification after a real
+            // owned Explorer selection. Older baselines have no such callback.
+            // This excludes low-level hook/physical key latency explicitly.
+            var wake = typeof(App).GetMethod("WakeAfterExplorerNavigation", Methods);
+            if (wake is not null)
+            {
+                var service = typeof(App).Assembly.GetType("QuickPreview.ExplorerSelectionService", true)!;
+                var generation = (int)service.GetProperty("OriginGeneration", Methods)!.GetValue(null)!;
+                wake.Invoke(_app, new object[] { Handle, generation, Stopwatch.GetTimestamp() });
+            }
         }
         finally { Release(item); }
     }

@@ -4,7 +4,7 @@ namespace QuickPreview;
 
 public partial class MainWindow
 {
-    private long? _lastRasterNavigationAt;
+    private long? _lastNavigationAt;
 
     private static bool IsOrdinaryRasterPreview(string path) =>
         System.IO.Path.GetExtension(path).ToLowerInvariant() is
@@ -14,14 +14,12 @@ public partial class MainWindow
     private bool ShouldCoalescePreview(string path, bool preserveWindow)
     {
         var now = Environment.TickCount64;
-        var raster = IsOrdinaryRasterPreview(path);
-        var repeatedRaster = raster && _lastRasterNavigationAt is { } previous && now - previous < 150;
-        _lastRasterNavigationAt = preserveWindow && raster ? now : null;
-        if (!preserveWindow || RenderedPreviewCache.Shared.HasCandidate(path)) return false;
-        // An isolated ordinary-image selection can start immediately. Held
-        // arrows still coalesce before starting another contained decoder;
-        // complex documents/models retain their existing delay.
-        return !raster || repeatedRaster;
+        var repeated = _lastNavigationAt is { } previous && now - previous < 150;
+        _lastNavigationAt = preserveWindow ? now : null;
+        if (!preserveWindow || RenderedPreviewCache.Shared.HasCandidate(path) || NativePayloadCache.Shared.HasCandidate(path)) return false;
+        // An isolated selection starts immediately for every handler. Held
+        // arrows still coalesce before another contained parser/decoder starts.
+        return repeated;
     }
 
     private async Task ShowLoadingHintWhenSlowAsync(CancellationToken token)
