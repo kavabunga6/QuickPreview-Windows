@@ -1,4 +1,5 @@
 using System.IO;
+using System.IO.MemoryMappedFiles;
 using System.Text;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -47,17 +48,15 @@ internal static class PreviewBitmapTransport
             dpiX <= 0 || dpiY <= 0 || dpiX > 9600 || dpiY > 9600 ||
             input.Length != HeaderBytes + (long)length)
             throw new InvalidDataException("Некорректные данные изображения предпросмотра.");
-        var bytes = new byte[length];
-        var total = 0;
-        while (total < bytes.Length)
-        {
-            token.ThrowIfCancellationRequested();
-            var read = input.Read(bytes, total, Math.Min(64 * 1024, bytes.Length - total));
-            if (read == 0) throw new EndOfStreamException("Изображение предпросмотра не прочитано полностью.");
-            total += read;
-        }
+        // BitmapSource.Create copies into WIC. Map the verified read-only payload
+        // directly so a 10 MP camera JPEG does not also allocate a 40 MB LOH array.
         token.ThrowIfCancellationRequested();
-        var bitmap = BitmapSource.Create(width, height, dpiX, dpiY, PixelFormats.Pbgra32, null, bytes, stride);
+        using var mapped = MemoryMappedFile.CreateFromFile(input, null, 0, MemoryMappedFileAccess.Read,
+            HandleInheritability.None, leaveOpen: true);
+        using var view = mapped.CreateViewAccessor(0, input.Length, MemoryMappedFileAccess.Read);
+        var data = IntPtr.Add(view.SafeMemoryMappedViewHandle.DangerousGetHandle(), HeaderBytes);
+        var bitmap = BitmapSource.Create(width, height, dpiX, dpiY, PixelFormats.Pbgra32, null, data, length, stride);
+        GC.KeepAlive(view);
         bitmap.Freeze();
         token.ThrowIfCancellationRequested();
         return bitmap;

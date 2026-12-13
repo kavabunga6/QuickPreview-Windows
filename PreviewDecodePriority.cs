@@ -10,23 +10,28 @@ internal static class PreviewDecodePriority
 
     internal static IDisposable EnterForeground()
     {
+        CancellationTokenSource? previous;
         lock (Sync)
         {
             _foreground++;
-            CancelBackgroundCore();
-            return new ForegroundScope();
+            previous = _background;
+            _background = null;
         }
+        Cancel(previous);
+        return new ForegroundScope();
     }
 
     internal static bool TryRegisterBackground(CancellationTokenSource cancellation)
     {
+        CancellationTokenSource? previous;
         lock (Sync)
         {
             if (_foreground > 0) return false;
-            CancelBackgroundCore();
+            previous = _background;
             _background = cancellation;
-            return true;
         }
+        Cancel(previous);
+        return true;
     }
 
     internal static void UnregisterBackground(CancellationTokenSource cancellation)
@@ -34,10 +39,16 @@ internal static class PreviewDecodePriority
         lock (Sync) if (ReferenceEquals(_background, cancellation)) _background = null;
     }
 
-    internal static void CancelBackground() { lock (Sync) CancelBackgroundCore(); }
-    private static void CancelBackgroundCore()
+    internal static void CancelBackground()
     {
-        var previous = _background; _background = null;
+        CancellationTokenSource? previous;
+        lock (Sync) { previous = _background; _background = null; }
+        Cancel(previous);
+    }
+
+    private static void Cancel(CancellationTokenSource? previous)
+    {
+        // A callback can synchronously wake a decoder. Never run one under Sync.
         try { previous?.Cancel(); } catch (ObjectDisposedException) { }
     }
 

@@ -18,6 +18,7 @@ public partial class MainWindow
     private EventHandler? _debugTimingFrameHandler;
     private string? _debugPendingExplorerPath;
     private long _debugPendingExplorerAt;
+    private long _debugAwaitingSelection;
     private Border? _debugTimingBadge;
     private TextBlock? _debugTimingText;
 
@@ -29,6 +30,7 @@ public partial class MainWindow
         internal CancellationToken Token { get; }
         internal long StartedAt { get; }
         internal long? ExplorerAt { get; }
+        internal DecodeTiming Decoder { get; } = new();
         internal long? WaitEndedAt { get; set; }
         internal long? FileEndedAt { get; set; }
         internal long? PreparedAt { get; set; }
@@ -45,11 +47,13 @@ public partial class MainWindow
         var now = Stopwatch.GetTimestamp();
         long? explorerAt = string.Equals(path, _debugPendingExplorerPath, StringComparison.OrdinalIgnoreCase) &&
             _debugPendingExplorerAt > 0 && _debugPendingExplorerAt <= now &&
-            DebugMilliseconds(_debugPendingExplorerAt, now) <= 5000 ? _debugPendingExplorerAt : null;
+            DebugMilliseconds(_debugPendingExplorerAt, now) <= 30000 ? _debugPendingExplorerAt : null;
         _debugPendingExplorerPath = null;
         _debugPendingExplorerAt = 0;
         DebugFinishPreviousTiming(now);
         _debugPreviewTiming = new DebugPreviewTiming(path, token, now, explorerAt);
+        _debugAwaitingSelection = 0;
+        DecodeTiming.Current.Value = _debugPreviewTiming.Decoder;
         DebugEnsureTimingBadge();
         if (_debugTimingTimer is null)
         {
@@ -114,23 +118,39 @@ public partial class MainWindow
         DebugFinishPreviousTiming(Stopwatch.GetTimestamp());
         _debugPendingExplorerPath = null;
         _debugPendingExplorerAt = 0;
+        _debugAwaitingSelection = 0;
         if (_debugTimingBadge is { } badge) badge.Visibility = Visibility.Collapsed;
 #endif
     }
 
-    [Conditional("DEBUG")]
-    internal void DebugNoteExplorerSelection(string path, long stopwatchTimestamp)
-    {
 #if DEBUG
+    internal bool DebugNoteExplorerSelection(string path, long stopwatchTimestamp)
+    {
         var now = Stopwatch.GetTimestamp();
         if (string.IsNullOrWhiteSpace(path) || string.Equals(path, _currentPath, StringComparison.OrdinalIgnoreCase) ||
-            stopwatchTimestamp <= 0 || stopwatchTimestamp > now || DebugMilliseconds(stopwatchTimestamp, now) > 5000) return;
+            stopwatchTimestamp <= 0 || stopwatchTimestamp > now || DebugMilliseconds(stopwatchTimestamp, now) > 30000) return false;
         _debugPendingExplorerPath = path;
         _debugPendingExplorerAt = stopwatchTimestamp;
-#endif
+        return true;
     }
 
-#if DEBUG
+    internal void DebugWaitForExplorer(long observedAt)
+    {
+        _debugAwaitingSelection = observedAt;
+        _debugTimingTimer?.Start();
+    }
+
+    internal void DebugSelectionReadFinished()
+    {
+        if (_debugAwaitingSelection == 0) return;
+        _debugAwaitingSelection = 0;
+        if (_debugPreviewTiming is { Finished: true } timing && _debugTimingText is not null)
+        {
+            DebugUpdateTimingText(timing, timing.FrameAt ?? Stopwatch.GetTimestamp());
+            _debugTimingTimer?.Stop();
+        }
+    }
+
     private void DebugEnsureTimingBadge()
     {
         if (_debugTimingBadge is not null) return;
@@ -171,8 +191,18 @@ public partial class MainWindow
 
     private void DebugTimingTimerTick(object? sender, EventArgs e)
     {
-        if (_debugPreviewTiming is not { Finished: false } timing) { _debugTimingTimer?.Stop(); return; }
         var now = Stopwatch.GetTimestamp();
+        if (_debugAwaitingSelection != 0 && _debugTimingText is not null)
+        {
+            var age = DebugMilliseconds(_debugAwaitingSelection, now);
+            if (age >= 30000) DebugSelectionReadFinished();
+            else
+            {
+                if (age >= 200) _debugTimingText.Text = $"Ожидание Проводника · {DebugFormatMilliseconds(age)} мс";
+                return;
+            }
+        }
+        if (_debugPreviewTiming is not { Finished: false } timing) { _debugTimingTimer?.Stop(); return; }
         if (!DebugTimingIsCurrent(timing)) { DebugFinishPreviousTiming(now); return; }
         // Minimized/never-presented content must not retain a static rendering
         // subscription forever. Preparation is still distinct from a frame.
@@ -220,15 +250,22 @@ public partial class MainWindow
         if (timing.Finished) return;
         timing.Finished = true;
         var (wait, file, processing) = DebugStageMilliseconds(timing, timing.PreparedAt ?? now);
+        var decoder = timing.Decoder;
         PreviewDebugLog.Write(new PreviewDebugTimingEntry(DateTime.UtcNow, DebugFileId(timing.Path), status,
             DebugMilliseconds(timing.StartedAt, now), timing.PreparedAt is { } prepared ? DebugMilliseconds(timing.StartedAt, prepared) : null,
             wait, file, processing,
             timing.FrameAt is { } frame ? DebugMilliseconds(timing.StartedAt, frame) : null,
             timing.FrameAt is { } end && timing.PreparedAt is { } ready ? DebugMilliseconds(ready, end) : null,
-            timing.FrameAt is { } shown && timing.ExplorerAt is { } origin ? DebugMilliseconds(origin, shown) : null));
+            timing.FrameAt is { } shown && timing.ExplorerAt is { } origin ? DebugMilliseconds(origin, shown) : null,
+            ExplorerToRequestMs: timing.ExplorerAt is { } signal ? DebugMilliseconds(signal, timing.StartedAt) : null,
+            QueueMs: DecodeTiming.Duration(decoder.Queued, decoder.Acquired),
+            StartMs: DecodeTiming.Duration(decoder.Acquired, decoder.Started),
+            WorkerMs: DecodeTiming.Duration(decoder.Started, decoder.Exited),
+            TransferMs: DecodeTiming.Duration(decoder.Exited, decoder.Transferred),
+            CacheHit: decoder.CacheHit, JoinedPrefetch: decoder.Joined));
         if (ReferenceEquals(timing, _debugPreviewTiming))
         {
-            _debugTimingTimer?.Stop();
+            if (_debugAwaitingSelection == 0) _debugTimingTimer?.Stop();
             DebugUpdateTimingText(timing, now, status);
         }
     }
@@ -237,15 +274,26 @@ public partial class MainWindow
     {
         var (wait, file, processing) = DebugStageMilliseconds(timing, timing.PreparedAt ?? now);
         var prepared = DebugMilliseconds(timing.StartedAt, timing.PreparedAt ?? now);
-        var stage = timing.WaitEndedAt is null ? "окно/ожидание" : timing.FileEndedAt is null ? "файл" : "обработка";
+        var decoder = timing.Decoder;
+        var stage = timing.WaitEndedAt is null ? "окно/ожидание" : timing.FileEndedAt is null ? "файл" :
+            decoder.Stage.Length == 0 ? "обработка" : decoder.Stage;
         var state = status == "canceled" ? $"Отменено: {DebugFormatMilliseconds(DebugMilliseconds(timing.StartedAt, now))} мс" :
             $"{(timing.Failed ? "Ошибка" : "Подготовка")}: {DebugFormatMilliseconds(prepared)} мс";
         state += timing.FrameAt is { } frame ? $" · кадр: {DebugFormatMilliseconds(DebugMilliseconds(timing.StartedAt, frame))} мс" :
             timing.PreparedAt is null ? $" ({stage})" : timing.Finished ? " · кадр не зафиксирован" : " · кадр: …";
         var details = $"окно/ожидание {DebugFormatMilliseconds(wait)} · файл {DebugFormatMilliseconds(file)} · обработка {DebugFormatMilliseconds(processing)} мс";
-        var origin = timing.FrameAt is { } shown && timing.ExplorerAt is { } explorer
-            ? $"\nПроводник → кадр: {DebugFormatMilliseconds(DebugMilliseconds(explorer, shown))} мс" : string.Empty;
-        if (_debugTimingText is { } text) text.Text = state + "\n" + details + origin;
+        var origin = "";
+        if (timing.ExplorerAt is { } selection && (timing.FrameAt.HasValue || !timing.Finished))
+        {
+            var end = timing.FrameAt.HasValue ? "кадр" : "сейчас";
+            origin = $"Проводник → {end}: {DebugFormatMilliseconds(DebugMilliseconds(selection, timing.FrameAt ?? now))} мс" +
+                $" · до запроса {DebugFormatMilliseconds(DebugMilliseconds(selection, timing.StartedAt))} мс\n";
+        }
+        var trace = decoder.CacheHit ? decoder.Joined ? "Предзагрузка → кэш" : "Кэш" :
+            DecodeTiming.Duration(decoder.Started, decoder.Exited) is { } worker
+                ? $"очередь {DecodeTiming.Duration(decoder.Queued, decoder.Acquired):0} · декодер {worker:0} · чтение {DecodeTiming.Duration(decoder.Exited, decoder.Transferred):0} мс" : "";
+        if (_debugTimingText is { } text)
+            text.Text = origin + state + "\n" + details + (trace.Length == 0 ? "" : "\n" + trace);
     }
 
     private static (double Wait, double File, double Processing) DebugStageMilliseconds(DebugPreviewTiming timing, long now)

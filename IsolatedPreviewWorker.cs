@@ -15,7 +15,7 @@ internal static class IsolatedPreviewWorker
     private static readonly SemaphoreSlim Gate = new(1, 1);
     internal static SemaphoreSlim WorkerGate => Gate;
     public static Task<RenderedPreview> RenderAsync(string kind, string path, CancellationToken token) =>
-        RenderCoreAsync(kind, path, TimeSpan.FromSeconds(20), token);
+        RenderCoreAsync(kind, path, WorkerProcess.DecodeBudget(kind, path), token);
 
     internal static async Task<BitmapSource?> TryGetThumbnailAsync(string path, int size, CancellationToken token)
     {

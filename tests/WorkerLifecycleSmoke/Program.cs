@@ -60,6 +60,19 @@ try
     }
 
     var token = CancellationToken.None;
+    var stalledPhoto = Path.Combine(temp, "hang.jpg");
+    File.WriteAllBytes(stalledPhoto, new byte[] { 1, 2, 3 });
+    Check(WorkerProcess.DecodeBudget("pdf", stalledPhoto).TotalSeconds == 20 &&
+        WorkerProcess.DecodeBudget("native-image", stalledPhoto).TotalSeconds == 3 &&
+        WorkerProcess.DecodeBudget("native-image", stalledPhoto, true).TotalSeconds == 1, "Local JPEG budgets");
+    var stalledWatch = Stopwatch.StartNew();
+    await Expect<NotSupportedException>(() => RustPreviewBackend.TryPrefetchImageAsync("native-image", stalledPhoto, token),
+        "stalled prefetch terminates");
+    Check(stalledWatch.Elapsed < TimeSpan.FromSeconds(3) && gate.CurrentCount == 1 && WorkerProcess.ActiveCount == 0,
+        "stalled prefetch does not monopolize the worker");
+    await Expect<NotSupportedException>(() => RustPreviewBackend.TryImageAsync("native-image", stalledPhoto, token),
+        "stalled foreground JPEG terminates");
+    Check(await Run("ok", true) == "test", "next selection runs after JPEG timeout");
     if (args.Length == 2 && args[0] == "--real-worker")
     {
         var decoder = args[1];

@@ -65,7 +65,8 @@ internal static partial class RustPreviewBackend
         if (token.IsCancellationRequested) return Task.FromCanceled<T?>(token);
         var executable = Executable;
         return executable is null ? Task.FromResult<T?>(null) :
-            WorkerProcess.RunAsync(executable, kind, path, true, TimeSpan.FromSeconds(20), request, read, token, prefetch);
+            WorkerProcess.RunAsync(executable, kind, path, true, WorkerProcess.DecodeBudget(kind, path, prefetch),
+                request, read, token, prefetch);
     }
 
     private static JsonDocument ReadPayload(string directory)

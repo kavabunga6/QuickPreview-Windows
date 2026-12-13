@@ -37,6 +37,7 @@ public partial class MainWindow
         if (SvgPreviewService.Supports(path) || ExtendedImagePreviewService.Supports(path) || FormatCatalog.ImageExtensions.Contains(extension))
         {
             var kind = !ExtendedImagePreviewService.Supports(path) && !SvgPreviewService.Supports(path) ? "native-image" : "image";
+            await AwaitMatchingPrefetchAsync(path, token);
             var preview = await RustPreviewBackend.TryImageAsync(kind, path, token);
             if (preview is null) return false;
             token.ThrowIfCancellationRequested();

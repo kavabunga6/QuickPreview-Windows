@@ -14,7 +14,30 @@ internal static class Program
         CheckHookRecovery();
         CheckNavigationAsync().GetAwaiter().GetResult();
         CheckOpeningAsync().GetAwaiter().GetResult();
+        CheckStalledSelectionAsync().GetAwaiter().GetResult();
         Console.WriteLine($"PASS: {_checks} Explorer review checks without activation, keyboard injection or Shell COM.");
+    }
+
+    private static async Task CheckStalledSelectionAsync()
+    {
+        using var release = new ManualResetEventSlim();
+        using var entered = new ManualResetEventSlim();
+        try
+        {
+            await ExplorerStaWorker.Dispatcher;
+            var first = ExplorerStaWorker.ReadSelectionAsync(() =>
+            {
+                entered.Set();
+                release.Wait(TimeSpan.FromSeconds(4));
+                return "old";
+            }, TimeSpan.FromMilliseconds(200));
+            Check(entered.Wait(TimeSpan.FromSeconds(2)), "slow read started");
+            try { await first; throw new Exception("Stalled selection did not time out"); }
+            catch (TimeoutException) { Check(true, "expired result discarded"); }
+            var latest = await ExplorerStaWorker.ReadSelectionAsync(() => "latest", TimeSpan.FromSeconds(2));
+            Check(latest == "latest", "a blocked selection cannot starve the next one");
+        }
+        finally { release.Set(); ExplorerStaWorker.Shutdown(); }
     }
 
     private static void CheckRouting()

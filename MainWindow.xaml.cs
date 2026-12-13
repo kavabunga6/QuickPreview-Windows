@@ -72,8 +72,6 @@ public partial class MainWindow : Window
     private bool _presentationPending;
     private UIElement? _preparingBrowserView;
     private bool _activatePreparedPreview;
-    private bool _resetPreparedWindowSize;
-    private bool _preparedWindowSizeSet;
     internal bool IsPreviewOpenOrPending => IsVisible || _presentationPending;
     private System.Windows.Point _imagePanStart;
     private double _imagePanHorizontalOffset;
@@ -91,6 +89,11 @@ public partial class MainWindow : Window
         VideoVolumeSlider.ValueChanged += VolumeSlider_ValueChanged;
         SyncVolumeControls();
         InitializePreviewResourcePolicy();
+        StateChanged += (_, _) =>
+        {
+            if (IsVisible && !_previewLoading && _visualPreviewView is { } view)
+                SizePresentedView(view);
+        };
         InitializePreviewTools();
         InitializeOriginLifetimeMonitoring();
     }
@@ -117,7 +120,7 @@ public partial class MainWindow : Window
     {
         AwaitingExplorerConfirmation = confirmExplorer;
         _preparedMedia = null;
-        CancelImagePrefetch();
+        SelectPrefetchTarget(path);
         ClosePreviewSearch();
         if (rebuildNavigation) ResetBrowsingSession();
         ResetComparison();
@@ -140,8 +143,8 @@ public partial class MainWindow : Window
         _previewLoading = true;
         _presentationPending = !IsVisible;
         _activatePreparedPreview = activateWindow;
-        _resetPreparedWindowSize = !preserveWindow;
-        _preparedWindowSizeSet = false;
+        if (!preserveWindow) ResetWindowSizingSession();
+        _preferSourceWindow = preferSource;
         _preparedBounds = null;
         DebugBeginPreview(path, token);
         if (rebuildNavigation) RecordResourceSample("opening");
@@ -251,7 +254,7 @@ public partial class MainWindow : Window
         DebugCancelPreview();
         ClearPendingImageHeader();
         _lastNavigationAt = null;
-        ResetImageSizingSession();
+        ResetWindowSizingSession();
         var restoreExplorerFocus = restoreFocus && IsVisible && ExplorerSelectionService.HasOriginWindow;
         _presentationPending = false;
         _preparedBounds = null;
@@ -515,7 +518,6 @@ public partial class MainWindow : Window
         AudioDurationHeroText.Text = "—:—";
         ApplyVolumeState();
         SyncVolumeControls();
-        SetAudioWindowSize();
         ShowOnly(AudioView);
         _audioPlayer.Open(new Uri(path, UriKind.Absolute));
         PlayPreparedMedia(_audioPlayer.Play);
@@ -932,7 +934,7 @@ public partial class MainWindow : Window
             return;
 
         _navigationIndex = nextIndex;
-        _ = ShowPreviewAsync(_navigationPaths[_navigationIndex], rebuildNavigation: false);
+        _ = ShowPreviewAsync(_navigationPaths[_navigationIndex], rebuildNavigation: false, preserveWindow: IsVisible);
     }
 
     private async Task NavigateFromExplorerAsync(NavigationDirection direction, int epoch,
@@ -1069,11 +1071,7 @@ public partial class MainWindow : Window
         RestorePreparingBrowserView();
         if (visible != LoadingView && !_retainingImageDuringLoad && _currentPath is { } path)
             SetDisplayed(new(path, _currentPathIsDirectory));
-        if (!ReferenceEquals(visible, LoadingView) && _resetPreparedWindowSize && !_preparedWindowSizeSet)
-        {
-            SetDefaultWindowSize();
-            _preparedWindowSizeSet = true;
-        }
+        SizePresentedView(visible);
         _visualPreviewView = visible;
         ApplyRepresentationVisibility();
         UpdatePreviewTools();
@@ -1122,22 +1120,8 @@ public partial class MainWindow : Window
         ShowOnly(ErrorView);
     }
 
-    private void SetDefaultWindowSize()
-    {
-        var area = PreviewWorkArea(out _);
-        CenterInWorkArea(area, Math.Min(1000, area.Width * 0.86), Math.Min(700, area.Height * 0.86));
-    }
-
-    private void SetAudioWindowSize()
-    {
-        _preparedWindowSizeSet = true;
-        var area = PreviewWorkArea(out _);
-        CenterInWorkArea(area, Math.Min(960, area.Width * 0.9), Math.Min(540, area.Height * 0.84));
-    }
-
     private void FitWindowToImage(BitmapSource bitmap)
     {
-        _preparedWindowSizeSet = true;
         var area = PreviewWorkArea(out var dpi);
         _imageNaturalWidth = bitmap.PixelWidth / Math.Max(dpi.DpiScaleX, 1);
         _imageNaturalHeight = bitmap.PixelHeight / Math.Max(dpi.DpiScaleY, 1);
@@ -1148,7 +1132,7 @@ public partial class MainWindow : Window
         var contentWidth = _imageNaturalWidth * _imageZoom;
         var contentHeight = _imageNaturalHeight * _imageZoom;
 
-        SizeImageWindow(new System.Windows.Size(contentWidth + 36, contentHeight + 108), area, maxContentWidth, maxContentHeight);
+        SizeImageWindow(new System.Windows.Size(contentWidth + 36, contentHeight + 108), area, dpi, maxContentWidth, maxContentHeight);
         FitImageForTargetWindow();
     }
 
@@ -1271,10 +1255,6 @@ public partial class MainWindow : Window
     }
 
     private Rect? _preparedBounds;
-
-    private void CenterInWorkArea(Rect area, double width, double height) =>
-        ApplyPreviewBounds(new Rect(area.Left + (area.Width - width) / 2, area.Top + (area.Height - height) / 2,
-            width, height));
 
     private void ApplyPreviewBounds(Rect bounds)
     {

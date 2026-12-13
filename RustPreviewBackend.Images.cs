@@ -17,6 +17,13 @@ internal static partial class RustPreviewBackend
         if (key is not null && RenderedPreviewCache.Shared.TryGet(key, out var cached))
         {
             token.ThrowIfCancellationRequested();
+#if DEBUG
+            if (!prefetch && DecodeTiming.Current.Value is { } timing)
+            {
+                timing.CacheHit = true;
+                timing.Stage = "кэш";
+            }
+#endif
             return cached;
         }
         // Speculation is optional: avoid reading large sources in the

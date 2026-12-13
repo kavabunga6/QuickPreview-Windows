@@ -6,6 +6,38 @@ namespace QuickPreview;
 public partial class MainWindow
 {
     private CancellationTokenSource? _imagePrefetchCancellation;
+    private string? _prefetchTarget;
+    private Task<RenderedPreview?>? _prefetchDecode;
+
+    private void SelectPrefetchTarget(string path)
+    {
+        if (_prefetchDecode is { IsCompleted: false } &&
+            string.Equals(path, _prefetchTarget, StringComparison.OrdinalIgnoreCase)) return;
+        CancelImagePrefetch();
+    }
+
+    private async Task AwaitMatchingPrefetchAsync(string path, CancellationToken token)
+    {
+        if (_prefetchDecode is not { IsCompleted: false } pending ||
+            !string.Equals(path, _prefetchTarget, StringComparison.OrdinalIgnoreCase)) return;
+        // Let the already-running decode finish for the actual selection. Only a
+        // fresh file version check in TryImageAsync may supply its cached pixels.
+#if DEBUG
+        if (DecodeTiming.Current.Value is { } timing)
+        {
+            timing.Joined = true;
+            timing.Stage = "предзагрузка";
+        }
+#endif
+        try { await pending.WaitAsync(TimeSpan.FromMilliseconds(280), token); }
+        catch (Exception error) when (error is TimeoutException or OperationCanceledException or IOException or
+            UnauthorizedAccessException or NotSupportedException or InvalidOperationException or
+            System.Text.Json.JsonException or System.ComponentModel.Win32Exception)
+        { token.ThrowIfCancellationRequested(); }
+        token.ThrowIfCancellationRequested();
+        if (ReferenceEquals(pending, _prefetchDecode)) CancelImagePrefetch();
+    }
+
     private string? _prefetchLastPath;
     private string? _prefetchDirectory;
     private string[]? _prefetchPaths;
@@ -17,6 +49,8 @@ public partial class MainWindow
     {
         var cancellation = _imagePrefetchCancellation;
         _imagePrefetchCancellation = null;
+        _prefetchTarget = null;
+        _prefetchDecode = null;
         try { cancellation?.Cancel(); } catch (ObjectDisposedException) { }
         PreviewDecodePriority.CancelBackground();
     }
@@ -50,7 +84,9 @@ public partial class MainWindow
             _prefetchStride = null;
             return;
         }
-        var cancellation = CancellationTokenSource.CreateLinkedTokenSource(_previewCancellation.Token);
+        // This request can become the next foreground selection. Its lifetime
+        // is managed explicitly on selection, hide, minimize, pin, and close.
+        var cancellation = new CancellationTokenSource();
         _imagePrefetchCancellation = cancellation;
         _ = PrefetchImageAsync(previous, path, kind, cancellation);
     }
@@ -89,7 +125,10 @@ public partial class MainWindow
             if (next < 0 || next >= _prefetchPaths.Length || !CanPrefetch(current)) return;
             var candidate = _prefetchPaths[next];
             if (!PreviewDecodePriority.TryRegisterBackground(cancellation)) return;
-            var preview = await RustPreviewBackend.TryPrefetchImageAsync(kind, candidate, token);
+            cancellation.CancelAfter(TimeSpan.FromMilliseconds(1200));
+            _prefetchTarget = candidate;
+            _prefetchDecode = RustPreviewBackend.TryPrefetchImageAsync(kind, candidate, token);
+            var preview = await _prefetchDecode;
             token.ThrowIfCancellationRequested();
             // The result is retained only by the bounded source-version cache.
             // Speculation never changes an Image control, header or selection.
@@ -102,7 +141,12 @@ public partial class MainWindow
         finally
         {
             PreviewDecodePriority.UnregisterBackground(cancellation);
-            if (ReferenceEquals(_imagePrefetchCancellation, cancellation)) _imagePrefetchCancellation = null;
+            if (ReferenceEquals(_imagePrefetchCancellation, cancellation))
+            {
+                _imagePrefetchCancellation = null;
+                _prefetchTarget = null;
+                _prefetchDecode = null;
+            }
             cancellation.Dispose();
         }
     }

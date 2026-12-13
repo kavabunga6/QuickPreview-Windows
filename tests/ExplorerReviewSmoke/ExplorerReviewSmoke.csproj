@@ -8,6 +8,7 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4078.44" />
+    <Compile Include="../../ExplorerStaWorker.cs" Link="ExplorerStaWorker.cs" />
     <Compile Include="../../ExplorerSelectionService.cs" Link="ExplorerSelectionService.cs" />
     <Compile Include="../../ExplorerOriginIdentity.cs" Link="ExplorerOriginIdentity.cs" />
     <Compile Include="../../ExplorerHookRetry.cs" Link="ExplorerHookRetry.cs" />

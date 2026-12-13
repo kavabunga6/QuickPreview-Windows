@@ -41,6 +41,7 @@ public partial class App : System.Windows.Application
     private bool _shuttingDown;
 #if DEBUG
     private long? _debugSelectionEventAt;
+    private long? _debugArrowAt;
 #endif
 
     private void App_OnStartup(object sender, StartupEventArgs e)
@@ -266,7 +267,7 @@ public partial class App : System.Windows.Application
     private void PreviewVisibilityChanged(object sender, DependencyPropertyChangedEventArgs e)
     {
 #if DEBUG
-        _debugSelectionEventAt = null;
+        _debugArrowAt = _debugSelectionEventAt = null;
 #endif
         _visibilityEpoch++;
         if (_previewWindow is not { IsVisible: true }) _comparisonSelection = null;
@@ -308,21 +309,24 @@ public partial class App : System.Windows.Application
         BeginSelectionRead(startedAt);
         _selectionWakeTimer?.Stop();
         _ = ReadExplorerSelectionAsync(GetForegroundWindow(), ExplorerSelectionService.OriginGeneration,
-            _visibilityEpoch, startedAt);
+            _visibilityEpoch);
     }
 
-    private async Task ReadExplorerSelectionAsync(IntPtr foreground, int generation, int visibility, long startedAt)
+    private async Task ReadExplorerSelectionAsync(IntPtr foreground, int generation, int visibility)
     {
         try
         {
-            var selected = await ExplorerStaWorker.RunAsync(() =>
+#if DEBUG
+            var signal = _debugSelectionEventAt;
+#endif
+            var selected = await ExplorerStaWorker.ReadSelectionAsync(() =>
             {
                 if (generation != ExplorerSelectionService.OriginGeneration || GetForegroundWindow() != foreground ||
                     !ExplorerSelectionService.IsOriginWindow(foreground) || !ExplorerSelectionService.IsOriginTabActive) return null;
                 var path = ExplorerSelectionService.ReadOriginSelection();
                 return generation == ExplorerSelectionService.OriginGeneration && GetForegroundWindow() == foreground &&
                     ExplorerSelectionService.IsOriginWindow(foreground) && ExplorerSelectionService.IsOriginTabActive ? path : null;
-            }, DispatcherPriority.Background);
+            }, TimeSpan.FromMilliseconds(650));
             if (!CanApplySelection(foreground, generation, visibility)) return;
             var selectedPath = selected?.Path;
             if (!string.Equals(selectedPath, _lastObservedSelection, StringComparison.OrdinalIgnoreCase))
@@ -333,13 +337,16 @@ public partial class App : System.Windows.Application
             // Keep fast following for 600ms after a change; unchanged browsing
             // idles at 360ms, while z-order protection still runs every120ms.
             SetNextSelectionPoll(_selectionClock.ElapsedMilliseconds);
+#if DEBUG
+            if (!_selectionEventPending) _previewWindow!.DebugSelectionReadFinished();
+#endif
             if (string.IsNullOrWhiteSpace(selectedPath)) return;
             if (CanApplySelection(foreground, generation, visibility))
             {
 #if DEBUG
-                if (_debugSelectionEventAt is { } timestamp)
-                    _previewWindow!.DebugNoteExplorerSelection(selectedPath, timestamp);
-                _debugSelectionEventAt = null;
+                if (signal is { } timestamp && _previewWindow!.DebugNoteExplorerSelection(selectedPath, timestamp) &&
+                    _debugSelectionEventAt == timestamp)
+                    _debugArrowAt = _debugSelectionEventAt = null;
 #endif
                 if (_previewWindow!.IsComparingImages && _comparisonSelection?.SameFiles(selected) == true) return;
                 _comparisonSelection = null;
@@ -348,7 +355,7 @@ public partial class App : System.Windows.Application
         }
         catch (Exception exception)
         {
-            _nextSelectionReadAt = startedAt + 360;
+            _nextSelectionReadAt = _selectionClock.ElapsedMilliseconds + (_selectionEventPending ? 50 : 240);
             Debug.WriteLine($"QuickPreview selection read: {exception.Message}");
         }
         finally
@@ -375,9 +382,9 @@ public partial class App : System.Windows.Application
             // WinEvent time is Windows uptime in milliseconds. Retain the
             // event's original time, including time queued behind UI work.
             var age = unchecked((uint)Environment.TickCount - eventTime);
-            _debugSelectionEventAt = age <= 10_000
-                ? Stopwatch.GetTimestamp() - (long)(age * (double)Stopwatch.Frequency / 1000)
-                : Stopwatch.GetTimestamp();
+            var now = Stopwatch.GetTimestamp();
+            _debugSelectionEventAt = _debugArrowAt is { } arrow && now - arrow < Stopwatch.Frequency / 2
+                ? arrow : age <= 10_000 ? now - (long)(age * (double)Stopwatch.Frequency / 1000) : now;
 #endif
             QueueSelectionEvent(_selectionClock.ElapsedMilliseconds);
             ScheduleSelectionWake();
@@ -414,7 +421,8 @@ public partial class App : System.Windows.Application
             return;
         }
 #if DEBUG
-        _debugSelectionEventAt = observedAt;
+        _debugArrowAt = _debugSelectionEventAt = observedAt;
+        _previewWindow.DebugWaitForExplorer(observedAt);
 #endif
         QueueSelectionEvent(_selectionClock.ElapsedMilliseconds);
         ScheduleSelectionWake();

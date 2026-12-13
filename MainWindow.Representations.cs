@@ -59,6 +59,7 @@ public partial class MainWindow
         if (!IsInitialized || _updatingPreviewTabs || !ReferenceEquals(e.Source, PreviewTabs)) return;
         ClosePreviewSearch();
         _sourceSelected = _hasSourcePreview && PreviewTabs.SelectedIndex == 1;
+        if (_sourceSelected) SizeOrdinaryWindow();
         ApplyRepresentationVisibility();
         if (_sourceSelected && !_sourceLoaded && _sourceLoadTask is null &&
             _currentPath is { } path && _previewCancellation is { } cancellation)

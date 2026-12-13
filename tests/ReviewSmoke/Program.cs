@@ -45,7 +45,10 @@ internal static class Program
                 {
                     if (e.NewValue is true) throw new InvalidOperationException("The test window must remain hidden.");
                 };
-                await RunAsync();
+                var args = Environment.GetCommandLineArgs();
+                var folder = Array.IndexOf(args, "--jpg-folder");
+                if (folder >= 0) await CheckJpegNavigationAsync(args[folder + 1]);
+                else await RunAsync();
                 Console.WriteLine($"PASS {checks} review checks without activation, real Shell actions or clipboard access.");
                 exit = 0;
             }
@@ -69,6 +72,64 @@ internal static class Program
 
     private static Task Prepare(string path, string? other = null) =>
         ((Task)Invoke("LoadRequestAsync", path, true, false, false, false, other, true)!).WaitAsync(TimeSpan.FromSeconds(15));
+
+    private static async Task CheckJpegNavigationAsync(string directory)
+    {
+        // Decode in the hidden WPF host. No pixel capture, Explorer, input or path logging.
+        var files = Directory.EnumerateFiles(directory, "*.jpg").OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
+            .Take(Environment.GetCommandLineArgs().Contains("--full") ? 500 : 24).ToArray();
+        Check(files.Length >= 12, "Need at least twelve local JPEG fixtures");
+        var backend = typeof(MainWindow).Assembly.GetType("QuickPreview.RustPreviewBackend")!;
+        var warm = backend.GetMethod("TryPrefetchImageAsync", Flags)!;
+        var cache = typeof(MainWindow).Assembly.GetType("QuickPreview.RenderedPreviewCache")!;
+        var shared = cache.GetField("Shared", Flags)!.GetValue(null);
+        Task Select(int index) => ((Task)Invoke("LoadRequestAsync", files[index], false, false, true, false, null, true)!)
+            .WaitAsync(TimeSpan.FromSeconds(25));
+        var timings = new List<long>();
+        var memory = new List<long>();
+        for (var i = 0; i < files.Length; i++)
+        {
+            using var cancel = new CancellationTokenSource();
+            Task? pending = null;
+            var delay = i < 3 ? 0 : (i % 4) switch { 0 => 20, 1 => 95, 2 => 400, _ => 0 };
+            if (delay > 0)
+            {
+                var policy = typeof(MainWindow).Assembly.GetType("QuickPreview.PreviewDecodePriority")!;
+                Check((bool)policy.GetMethod("TryRegisterBackground", Flags)!.Invoke(null, new object[] { cancel })!, "Register idle prefetch");
+                pending = (Task)warm.Invoke(null, new object[] { "native-image", files[i], cancel.Token })!;
+                Field("_imagePrefetchCancellation").SetValue(window, cancel);
+                Field("_prefetchTarget").SetValue(window, files[i]);
+                Field("_prefetchDecode").SetValue(window, pending);
+                await Task.Delay(delay);
+            }
+            var elapsed = Stopwatch.StartNew();
+            var hit = (bool)cache.GetMethod("HasCandidate", Flags)!.Invoke(shared, new object[] { files[i] })!;
+            await Select(i);
+            elapsed.Stop();
+            if (pending is not null)
+            {
+                try { await pending.WaitAsync(TimeSpan.FromSeconds(4)); }
+                catch (OperationCanceledException) { }
+            }
+            timings.Add(elapsed.ElapsedMilliseconds);
+            using (var process = Process.GetCurrentProcess()) memory.Add(process.PrivateMemorySize64 / 1048576);
+            Console.WriteLine($"JPEG #{i + 1} prep={elapsed.ElapsedMilliseconds}ms speculativeLead={delay}ms cached={hit} view={View()}");
+            Check(View() == "ImageView" && Displayed() == files[i] && !window.IsVisible, "JPEG request did not match");
+            await Task.Delay(170);
+        }
+        var sorted = timings.Skip(1).OrderBy(value => value).ToArray();
+        Console.WriteLine($"Summary: {files.Length} JPEG first={timings[0]}ms rest p50={sorted[sorted.Length/2]}ms p95={sorted[(int)(sorted.Length*0.95)]}ms max={sorted[^1]}ms, peak sampled private={memory.Max()}MiB, final={memory[^1]}MiB");
+        var burst = new List<Task>();
+        for (var i = 0; i < 16; i++)
+        {
+            burst.Add(Select(i % files.Length));
+            await Task.Delay(57);
+        }
+        var latest = Stopwatch.StartNew();
+        await Task.WhenAll(burst);
+        Console.WriteLine($"Burst: last settled in {latest.ElapsedMilliseconds}ms after 16 selections");
+        Check(Displayed() == files[15 % files.Length] && View() == "ImageView" && !window.IsVisible, "Latest rapid JPEG");
+    }
 
     private static async Task RunAsync()
     {
@@ -94,6 +155,20 @@ internal static class Program
         // Exercise the real preview pipeline with its reveal gate closed.
         await Prepare(text);
         Check(!window.IsVisible && View() == "TextView", "The first prepared file is still hidden");
+#if DEBUG
+        var now = Stopwatch.GetTimestamp();
+        Invoke("DebugWaitForExplorer", now - Stopwatch.Frequency);
+        Invoke("DebugTimingTimerTick", null, EventArgs.Empty);
+        var badgeText = Element<TextBlock>("DebugTimingText");
+        Check(badgeText.Text.Contains("Ожидание Проводника"), "Live selection timer remains visible while Explorer is slow");
+        Invoke("DebugSelectionReadFinished");
+        Check((bool)Invoke("DebugNoteExplorerSelection", first, now)!, "Record the observed arrow");
+        await Prepare(first);
+        Check(badgeText.Text.Contains("Проводник → сейчас") && badgeText.Text.Contains("до запроса"),
+            "The live badge separates Shell time from preview preparation");
+        RenderLayout("timing", "SearchFileButton", "RefreshFileButton", "PinFileButton", "RepresentationBar", "ClosePreviewButton");
+        await Prepare(text);
+#endif
         Invoke("OpenPreviewSearch");
         var input = Element<TextBox>("SearchBox");
         input.Text = "match";
@@ -222,6 +297,32 @@ internal static class Program
             "Reveal button dispatches exactly its own command");
         var rect = (Rect)Invoke("LogicalArea", new System.Drawing.Rectangle(-2400, -900, 2400, 1800), new DpiScale(1.5, 1.5))!;
         Check(rect == new Rect(-1600, -600, 1600, 1200), "Per-monitor conversion preserves negative coordinates");
+        await Prepare(first);
+        var tiny = (BitmapSource)Element<Image>("PreviewImage").Source;
+        Field("_presentationPending").SetValue(window, false);
+        Field("_preparedBounds").SetValue(window, null);
+        Invoke("ResetWindowSizingSession");
+        Invoke("FitWindowToImage", tiny);
+        var small = new Size(window.Width, window.Height);
+        var area = (Rect)Invoke("PreviewWorkArea", new object?[] { null })!;
+        Invoke("ShowOnly", Element<FrameworkElement>("LoadingView"));
+        Check(new Size(window.Width, window.Height) == small, "Transient loading does not resize the window");
+        Invoke("ShowOnly", Element<FrameworkElement>("TextView"));
+        var ordinary = new Size(window.Width, window.Height);
+        Check(ordinary.Width >= Math.Min(1000, area.Width * 0.86) - 1 &&
+            ordinary.Height >= Math.Min(700, area.Height * 0.86) - 1, "Tiny image to text restores reading size");
+        Invoke("FitWindowToImage", tiny);
+        Invoke("ShowOnly", Element<FrameworkElement>("ArchiveView"));
+        Check(new Size(window.Width, window.Height) == ordinary, "Tiny image to archive restores reading size");
+        window.Width = Math.Max(window.MinWidth, ordinary.Width - 55);
+        window.Height = Math.Max(window.MinHeight, ordinary.Height - 30);
+        var manual = new Size(window.Width, window.Height);
+        Invoke("FitWindowToImage", tiny);
+        Invoke("ShowOnly", Element<FrameworkElement>("TextView"));
+        Check(new Size(window.Width, window.Height) == manual, "Manual reading size survives tiny photo");
+        var negative = (Rect)Invoke("PreviewFrameBounds", new Rect(-1800, -900, 1800, 900),
+            new Point(-100, -60), new Size(1000, 700), new Size(520, 340))!;
+        Check(negative == new Rect(-1000, -700, 1000, 700), "Restored bounds stay on the selected monitor");
         await BrowserFailuresAsync();
         if (Environment.GetCommandLineArgs().Contains("--browser")) await CheckHiddenBrowserAsync(fixtures);
         CheckSeekAndPause();
@@ -406,6 +507,14 @@ internal static class Program
             window.UpdateLayout();
             surface.Measure(area);
             surface.Arrange(new Rect(area));
+            if (label == "timing")
+            {
+                var overlay = Element<Border>("DebugTimingBadge");
+                var timingText = Element<TextBlock>("DebugTimingText");
+                var rect = overlay.TransformToAncestor(surface).TransformBounds(new Rect(overlay.RenderSize));
+                Check(rect.Left >= 0 && rect.Right <= width + 1 && rect.Bottom <= area.Height - 54 &&
+                    timingText.ActualHeight >= timingText.DesiredSize.Height - 1, "Debug metrics fit the content area");
+            }
             if (label == "comparison")
             {
                 Invoke("FitComparison");

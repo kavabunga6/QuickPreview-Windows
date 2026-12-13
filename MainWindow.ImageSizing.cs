@@ -7,10 +7,17 @@ namespace QuickPreview;
 
 public partial class MainWindow
 {
+    private enum PreviewFrame { None, Ordinary, Image, Audio }
+
+    // Survives LoadingView and cancelled requests. A compact photo or the
+    // audio player temporarily replaces, but never defines, the reading size.
+    private PreviewFrame _frame;
+    private Size? _lastFrameSize;
+    private Size? _manualWindowSize;
     private Size? _largeImageWindowSize;
-    private Size? _lastAutomaticImageSize;
+    private DpiScale _lastFrameDpi;
     private bool _compactImageWindow;
-    private bool _imageWindowManuallySized;
+    private bool _preferSourceWindow;
 
     private Size ImageFitSpace()
     {
@@ -51,27 +58,83 @@ public partial class MainWindow
         ImageScrollViewer.ScrollToVerticalOffset(0);
     }
 
-    private void ResetImageSizingSession()
+    private void ResetWindowSizingSession()
     {
-        _largeImageWindowSize = _lastAutomaticImageSize = null;
-        _compactImageWindow = _imageWindowManuallySized = false;
+        _frame = PreviewFrame.None;
+        _largeImageWindowSize = _lastFrameSize = _manualWindowSize = null;
+        _compactImageWindow = false;
     }
 
-    private void SizeImageWindow(Size preferred, Rect area, double maximumContentWidth, double maximumContentHeight)
+    private void SizePresentedView(UIElement view)
     {
-        if (_resetPreparedWindowSize) ResetImageSizingSession();
-        // A maximized viewer fits its content without modifying RestoreBounds.
-        if (WindowState == WindowState.Maximized) return;
+        if (view == LoadingView || WindowState != WindowState.Normal) return;
+        if (_sourceSelected || IsComparingImages) SizeOrdinaryWindow();
+        else if (view == AudioView) SetAudioWindowSize();
+        else if (view != ImageView) SizeOrdinaryWindow();
+    }
 
-        var center = _resetPreparedWindowSize
+    private void SizeOrdinaryWindow()
+    {
+        if (WindowState != WindowState.Normal || _frame == PreviewFrame.Ordinary) return;
+        var area = PreviewWorkArea(out var dpi);
+        RememberManualSize(dpi);
+        var reading = new Size(Math.Min(1000, area.Width * 0.86), Math.Min(700, area.Height * 0.86));
+        ApplyFrame(PreviewFrame.Ordinary, area, dpi, _manualWindowSize ?? reading);
+    }
+
+    private void SetAudioWindowSize()
+    {
+        if (WindowState != WindowState.Normal || _frame == PreviewFrame.Audio) return;
+        var area = PreviewWorkArea(out var dpi);
+        RememberManualSize(dpi);
+        var audio = new Size(Math.Min(960, area.Width * 0.9), Math.Min(540, area.Height * 0.84));
+        ApplyFrame(PreviewFrame.Audio, area, dpi, _manualWindowSize ?? audio);
+    }
+
+    private void RememberManualSize(DpiScale dpi)
+    {
+        if (_preparedBounds is not null || _lastFrameSize is not { } last) return;
+        // A per-monitor DPI change can preserve either the logical size or
+        // the physical rectangle. Neither is a user resize.
+        static bool Unchanged(double current, double previous, double from, double to) =>
+            Math.Abs(current - previous) <= 1 || Math.Abs(current - previous * from / to) <= 1;
+        if (Unchanged(Width, last.Width, _lastFrameDpi.DpiScaleX, dpi.DpiScaleX) &&
+            Unchanged(Height, last.Height, _lastFrameDpi.DpiScaleY, dpi.DpiScaleY)) return;
+        _manualWindowSize = new Size(Width, Height);
+    }
+
+    private static Rect PreviewFrameBounds(Rect area, Point center, Size desired, Size minimum)
+    {
+        var width = Math.Max(minimum.Width, Math.Min(area.Width, desired.Width));
+        var height = Math.Max(minimum.Height, Math.Min(area.Height, desired.Height));
+        var left = Math.Clamp(center.X - width / 2, area.Left, Math.Max(area.Left, area.Right - width));
+        var top = Math.Clamp(center.Y - height / 2, area.Top, Math.Max(area.Top, area.Bottom - height));
+        return new Rect(left, top, width, height);
+    }
+
+    private void ApplyFrame(PreviewFrame frame, Rect area, DpiScale dpi, Size desired)
+    {
+        var center = _frame == PreviewFrame.None || !double.IsFinite(Left) || !double.IsFinite(Top)
             ? new Point(area.Left + area.Width / 2, area.Top + area.Height / 2)
             : new Point(Left + Width / 2, Top + Height / 2);
-        if (!_resetPreparedWindowSize && _lastAutomaticImageSize is { } last &&
-            (Math.Abs(Width - last.Width) > 1 || Math.Abs(Height - last.Height) > 1))
+        var bounds = PreviewFrameBounds(area, center, desired, new Size(MinWidth, MinHeight));
+        _frame = frame;
+        _lastFrameSize = bounds.Size;
+        _lastFrameDpi = dpi;
+        if (frame != PreviewFrame.Image) _compactImageWindow = false;
+        ApplyPreviewBounds(bounds);
+    }
+
+    private void SizeImageWindow(Size preferred, Rect area, DpiScale dpi, double maximumContentWidth, double maximumContentHeight)
+    {
+        // A maximized viewer fits its content without modifying RestoreBounds.
+        if (WindowState != WindowState.Normal) return;
+        if (_sourceSelected || (_preferSourceWindow && _sourceProbeTask is { IsCompleted: false }))
         {
-            _largeImageWindowSize = new Size(Width, Height);
-            _imageWindowManuallySized = true;
+            SizeOrdinaryWindow();
+            return;
         }
+        RememberManualSize(dpi);
 
         // Small sources remain at native size. Very thin panoramas also need a
         // compact frame, rather than a large canvas mostly filled by margins.
@@ -83,21 +146,15 @@ public partial class MainWindow
             _imageNaturalHeight <= maximumContentHeight * smallFraction) ||
             aspect >= (_compactImageWindow ? 3.5 : 4);
         var desired = preferred;
+        if (!compact && _largeImageWindowSize is { } large)
+            desired = new Size(Math.Max(large.Width, preferred.Width), Math.Max(large.Height, preferred.Height));
+        desired = new Size(Math.Min(area.Width * 0.94, desired.Width), Math.Min(area.Height * 0.94, desired.Height));
         if (!compact)
         {
-            if (_largeImageWindowSize is { } large)
-                desired = _imageWindowManuallySized ? large :
-                    new Size(Math.Max(large.Width, preferred.Width), Math.Max(large.Height, preferred.Height));
             _largeImageWindowSize = desired;
+            desired = _manualWindowSize ?? desired;
         }
         _compactImageWindow = compact;
-        desired = new Size(Math.Max(MinWidth, Math.Min(area.Width * 0.94, desired.Width)),
-            Math.Max(MinHeight, Math.Min(area.Height * 0.94, desired.Height)));
-        if (!compact) _largeImageWindowSize = desired;
-
-        var left = Math.Clamp(center.X - desired.Width / 2, area.Left, Math.Max(area.Left, area.Right - desired.Width));
-        var top = Math.Clamp(center.Y - desired.Height / 2, area.Top, Math.Max(area.Top, area.Bottom - desired.Height));
-        ApplyPreviewBounds(new Rect(new Point(left, top), desired));
-        _lastAutomaticImageSize = desired;
+        ApplyFrame(PreviewFrame.Image, area, dpi, desired);
     }
 }

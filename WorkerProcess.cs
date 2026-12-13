@@ -14,6 +14,21 @@ internal sealed class WorkerUnavailableException : IOException
     internal WorkerUnavailableException(Exception? cause = null) : base("Не удалось запустить модуль предпросмотра.", cause) { }
 }
 
+#if DEBUG
+// Each asynchronous request carries its own timings, even if a newer request
+// replaces it or an unrelated speculative worker is running on another thread.
+internal sealed class DecodeTiming
+{
+    internal static readonly AsyncLocal<DecodeTiming?> Current = new();
+    public string Stage = "";
+    public long Queued, Acquired, Started, Exited, Transferred;
+    public bool CacheHit;
+    public bool Joined;
+    public static double? Duration(long start, long end) => start > 0 && end >= start
+        ? Math.Round((end - start) * 1000d / Stopwatch.Frequency, 2) : null;
+}
+#endif
+
 /// <summary>Both backends acquire the same slot and run under the same Windows job and startup barrier.</summary>
 internal static class WorkerProcess
 {
@@ -44,6 +59,15 @@ internal static class WorkerProcess
 
 #endif
 
+    internal static TimeSpan DecodeBudget(string kind, string path, bool prefetch = false)
+    {
+        if (prefetch) return TimeSpan.FromSeconds(1);
+        // Keep the original allowance for complex formats and slow network drives.
+        var photo = kind is "native-image" or "image" &&
+            Path.GetExtension(path).ToLowerInvariant() is ".jpg" or ".jpeg" or ".jpe" or ".jfif";
+        return TimeSpan.FromSeconds(photo && FolderPreviewService.IsLocalPath(path) ? 3 : 20);
+    }
+
     internal static Task<T?> RunAsync<T>(string executable, string kind, string path, bool rust, TimeSpan timeout,
         object? request, Func<string, PreviewWorkerResult, T> read, CancellationToken token,
         bool prefetch = false, Func<Task<T?>>? checkCache = null, Func<T, Task>? store = null) where T : class =>
@@ -52,34 +76,57 @@ internal static class WorkerProcess
 #if DEBUG || WORKER_TEST
             using var requestSample = new RequestSample();
 #endif
+#if DEBUG
+            var timing = prefetch ? null : DecodeTiming.Current.Value;
+            if (timing is not null) { timing.Stage = "очередь"; timing.Queued = Stopwatch.GetTimestamp(); }
+#endif
             using var priority = prefetch ? null : PreviewDecodePriority.EnterForeground();
             var gate = IsolatedPreviewWorker.WorkerGate;
             if (prefetch)
             {
                 if (PreviewDecodePriority.HasForeground || !gate.Wait(0)) return null;
             }
-            else await gate.WaitAsync(token).ConfigureAwait(false);
+            else if (!await gate.WaitAsync(timeout, token).ConfigureAwait(false))
+                throw new TimeoutException("Обработчик ещё занят. Нажмите F5, чтобы повторить.");
+#if DEBUG
+            if (timing is not null) { timing.Stage = "запуск"; timing.Acquired = Stopwatch.GetTimestamp(); }
+#endif
+            WorkerWorkspace? workspace = null;
             try
             {
                 token.ThrowIfCancellationRequested();
                 if (checkCache is not null && await checkCache().ConfigureAwait(false) is { } hit) return hit;
                 token.ThrowIfCancellationRequested();
-                using var workspace = new WorkerWorkspace(rust);
+                workspace = new WorkerWorkspace(rust);
                 var directory = workspace.Location;
                 if (request is not null)
                     await File.WriteAllTextAsync(Path.Combine(directory, "request.json"),
                         JsonSerializer.Serialize(request), token).ConfigureAwait(false);
+#if DEBUG
+                if (timing is not null) { timing.Stage = "декодер"; timing.Started = Stopwatch.GetTimestamp(); }
+#endif
                 var exitCode = await ExecuteAsync(executable, kind, path, directory, timeout, token).ConfigureAwait(false);
+#if DEBUG
+                if (timing is not null) { timing.Stage = "чтение"; timing.Exited = Stopwatch.GetTimestamp(); }
+#endif
                 token.ThrowIfCancellationRequested();
                 var status = await ReadStatusAsync(directory, kind, rust, exitCode, token).ConfigureAwait(false);
                 token.ThrowIfCancellationRequested();
                 if (status is null) return null;
                 var preview = read(directory, status);
+#if DEBUG
+                if (timing is not null) { timing.Stage = "показ"; timing.Transferred = Stopwatch.GetTimestamp(); }
+#endif
                 if (store is not null) await store(preview).ConfigureAwait(false);
                 token.ThrowIfCancellationRequested();
                 return preview;
             }
-            finally { gate.Release(); }
+            finally
+            {
+                // A slow TEMP deletion cannot hold up the next requested file.
+                gate.Release();
+                workspace?.Dispose();
+            }
         }, token);
 
     private static async Task<int> ExecuteAsync(string executable, string kind, string path, string directory,
@@ -117,17 +164,20 @@ internal static class WorkerProcess
             try { await process.WaitForExitAsync(deadline.Token).ConfigureAwait(false); }
             catch (OperationCanceledException) when (!token.IsCancellationRequested)
             {
-                throw new NotSupportedException("Файл слишком сложный для быстрого предпросмотра. Откройте его в профильном приложении.");
+                throw new NotSupportedException(kind is "native-image" or "image"
+                    ? "Обработчик не успел подготовить изображение. Нажмите F5 для повторной попытки."
+                    : "Файл слишком сложный для быстрого предпросмотра. Откройте его в профильном приложении.");
             }
             return process.ExitCode;
         }
         finally
         {
-            // Even if assignment failed, explicitly stop the waiting child.
-            // KILL_ON_JOB_CLOSE is the second line of defense.
-            try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
+            // The one-child job terminates its member on close. A child still
+            // waiting for assignment has no descendants. Never enumerate every
+            // process in Windows for a superseded photo.
+            job.Dispose();
+            try { if (!process.HasExited) process.Kill(); }
             catch (Exception ex) when (ex is InvalidOperationException or Win32Exception) { }
-            finally { job.Dispose(); }
             if (!process.HasExited)
                 await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
         }

@@ -10,7 +10,9 @@ namespace QuickPreview;
 internal sealed record PreviewDebugTimingEntry(DateTime TimestampUtc, string FileId, string Status,
     double ElapsedMs, double? PreparationMs, double WaitMs, double FileMs, double ProcessingMs,
     double? FrameMs, double? PostPreparationFrameMs, double? ExplorerToFrameMs,
-    string FrameObservation = "WPF CompositionTarget.Rendering proxy");
+    string FrameObservation = "WPF CompositionTarget.Rendering proxy",
+    double? ExplorerToRequestMs = null, double? QueueMs = null, double? StartMs = null,
+    double? WorkerMs = null, double? TransferMs = null, bool CacheHit = false, bool JoinedPrefetch = false);
 
 /// <summary>Debug-only, bounded diagnostics. File I/O and JSON run away from WPF.</summary>
 internal static class PreviewDebugLog
