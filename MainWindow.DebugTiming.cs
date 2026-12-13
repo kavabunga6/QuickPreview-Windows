@@ -262,7 +262,7 @@ public partial class MainWindow
             StartMs: DecodeTiming.Duration(decoder.Acquired, decoder.Started),
             WorkerMs: DecodeTiming.Duration(decoder.Started, decoder.Exited),
             TransferMs: DecodeTiming.Duration(decoder.Exited, decoder.Transferred),
-            CacheHit: decoder.CacheHit, JoinedPrefetch: decoder.Joined));
+            CacheHit: decoder.CacheHit, JoinedPrefetch: decoder.Joined, SharedPixels: decoder.SharedPixels));
         if (ReferenceEquals(timing, _debugPreviewTiming))
         {
             if (_debugAwaitingSelection == 0) _debugTimingTimer?.Stop();
@@ -291,7 +291,7 @@ public partial class MainWindow
         }
         var trace = decoder.CacheHit ? decoder.Joined ? "Предзагрузка → кэш" : "Кэш" :
             DecodeTiming.Duration(decoder.Started, decoder.Exited) is { } worker
-                ? $"очередь {DecodeTiming.Duration(decoder.Queued, decoder.Acquired):0} · декодер {worker:0} · чтение {DecodeTiming.Duration(decoder.Exited, decoder.Transferred):0} мс" : "";
+                ? $"очередь {DecodeTiming.Duration(decoder.Queued, decoder.Acquired):0} · декодер {worker:0} · {(decoder.SharedPixels ? "память" : "чтение")} {DecodeTiming.Duration(decoder.Exited, decoder.Transferred):0} мс" : "";
         if (_debugTimingText is { } text)
             text.Text = origin + state + "\n" + details + (trace.Length == 0 ? "" : "\n" + trace);
     }

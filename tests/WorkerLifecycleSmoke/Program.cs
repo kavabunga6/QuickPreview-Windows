@@ -10,9 +10,27 @@ if (args.Length == 4 && args[0] == "--preview-worker-contained")
     if (Console.ReadLine() != "QuickPreview-job-ready") return 2;
     var action = Path.GetFileNameWithoutExtension(args[2]);
     if (action == "hang") await Task.Delay(TimeSpan.FromMinutes(1));
+    if (action is "malformed" or "oversize" or "fallback" or "partial")
+    {
+        Console.WriteLine(action switch
+        {
+            "malformed" => new string('x', 64),
+            "oversize" => "QPBGR01 16000 16000",
+            _ => "QPBGR01 1 1"
+        });
+        if (Console.ReadLine() is null) return 1;
+        if (action == "partial") await Task.Delay(TimeSpan.FromMinutes(1));
+        if (action == "fallback")
+        {
+            // Simulate WIC failing after negotiation, then a successful file fallback.
+            var source = System.Windows.Media.Imaging.BitmapSource.Create(1, 1, 96, 96,
+                System.Windows.Media.PixelFormats.Pbgra32, null, new byte[] { 70, 120, 195, 255 }, 4);
+            PreviewBitmapTransport.Write(source, args[3]);
+        }
+    }
     var result = new
     {
-        Success = action == "ok", Summary = "test", Kind = args[1], ProtocolVersion = 1,
+        Success = action is "ok" or "fallback" or "missing", SharedPixels = action == "missing", Summary = "test", Kind = args[1], ProtocolVersion = 1,
         Unsupported = action == "unsupported", InfrastructureFailure = action == "infrastructure",
         Error = action
     };
@@ -65,6 +83,21 @@ try
     Check(WorkerProcess.DecodeBudget("pdf", stalledPhoto).TotalSeconds == 20 &&
         WorkerProcess.DecodeBudget("native-image", stalledPhoto).TotalSeconds == 3 &&
         WorkerProcess.DecodeBudget("native-image", stalledPhoto, true).TotalSeconds == 1, "Local JPEG budgets");
+    Task<RenderedPreview?> Jpeg(string name)
+    {
+        var path = Path.Combine(temp, name + ".jpg");
+        File.WriteAllBytes(path, new byte[] { 1, 2, 3 });
+        return RustPreviewBackend.TryImageAsync("native-image", path, token);
+    }
+    await Expect<InvalidDataException>(() => Jpeg("malformed"), "reject unbounded section request");
+    await Expect<NotSupportedException>(() => Jpeg("oversize"), "reject excessive pixel count before mapping");
+    await Expect<InvalidDataException>(() => Jpeg("missing"), "reject shared result without a mapping");
+    await Expect<NotSupportedException>(() => Jpeg("partial"), "deadline covers stalled section writer");
+    Check(gate.CurrentCount == 1 && WorkerProcess.ActiveCount == 0, "section errors leave no pending worker");
+    var fallback = await Jpeg("fallback");
+    var pixelBytes = new byte[4];
+    fallback!.Image.CopyPixels(pixelBytes, 4, 0);
+    Check(pixelBytes.SequenceEqual(new byte[] { 70, 120, 195, 255 }), "failed WIC writes never replace successful file fallback");
     var stalledWatch = Stopwatch.StartNew();
     await Expect<NotSupportedException>(() => RustPreviewBackend.TryPrefetchImageAsync("native-image", stalledPhoto, token),
         "stalled prefetch terminates");

@@ -24,8 +24,15 @@ internal static class Program
     private static object Cache => CacheType.GetField("Shared", Methods)!.GetValue(null)!;
 
     [STAThread]
-    private static int Main()
+    private static int Main(string[] args)
     {
+        try { VerifyPolicyAsync().GetAwaiter().GetResult(); }
+        catch (Exception error) { Console.Error.WriteLine(error); return 1; }
+        if (args.Contains("--policy-only", StringComparer.Ordinal))
+        {
+            Console.WriteLine($"Image prefetch policy: {Checks.Count} checks; no UI, Explorer or decoder.");
+            return 0;
+        }
         Directory.CreateDirectory(Output);
         var application = new App(); application.InitializeComponent();
         var startup = typeof(App).GetMethod("App_OnStartup", Methods)!;
@@ -54,6 +61,59 @@ internal static class Program
             }
         }));
         Dispatcher.Run(); return _exit;
+    }
+
+    private static async Task VerifyPolicyAsync()
+    {
+        int Delay(long? interval, long elapsed, bool learned) =>
+            (int)Static(typeof(MainWindow), "PrefetchDelayMs", interval, elapsed, learned)!;
+        Check(Delay(null, 431, false) == 16, "Slow first observation credits its processing time, then yields past the frame.");
+        Check(Delay(null, 60, false) == 90, "Learning delay is measured from the start of the request.");
+        foreach (var interval in new long[] { 450, 500 })
+        foreach (var elapsed in new long[] { 0, 180, 431 })
+            Check(Delay(interval, elapsed, true) == 16,
+                $"Steady {interval}ms steps and {elapsed}ms processing leave only a short after-frame pause.");
+        Check(Delay(40, 0, true) == 250 && Delay(120, 450, true) == 250,
+            "Rapid taps and key repeat retain the full quiet period even for a slow frame.");
+
+        int? stride = null;
+        int Next(int previous, int current, int count = 500)
+        {
+            var parameters = new object?[] { previous, current, count, stride };
+            var result = (int)Static(typeof(MainWindow), "PredictPrefetchIndex", parameters)!;
+            stride = (int?)parameters[3];
+            return result;
+        }
+        Check(Next(0, 1) == -1 && Next(1, 2) == 3, "Require two matching steps before decoding.");
+        Check(Next(2, 1) == -1 && Next(1, 2) == -1, "Alternating directions do not launch speculative decoders.");
+        Check(Next(2, 19) == -1 && Next(19, 36) == 53, "A stable vertical grid stride predicts one adjacent row.");
+        Check(Next(36, -1) == -1 && Next(36, 53) == -1, "Unknown items break prediction history.");
+        Check(Next(53, 70, 71) == -1 && Next(70, 299) == -1, "Folder boundary and oversized strides cannot predict a file.");
+        Check(Next(9, 8) == -1 && Next(8, 7) == 6, "A stable reverse step is supported.");
+
+        Task Join(Task pending, CancellationToken budget, CancellationToken selection) =>
+            (Task)Static(typeof(MainWindow), "JoinPrefetchAsync", pending, budget, selection)!;
+        using var lifetime = new CancellationTokenSource();
+        var slow = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var joining = Join(slow.Task, lifetime.Token, CancellationToken.None);
+        await Task.Delay(350).ConfigureAwait(false);
+        Check(!joining.IsCompleted, "A matching decode is not discarded at the old 280ms cutoff.");
+        slow.SetResult(true);
+        await joining.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+        Check(!lifetime.IsCancellationRequested, "Joining a completed decode does not cancel its owner.");
+        var stalled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        foreach (var expireBudget in new[] { false, true })
+        {
+            using var budget = new CancellationTokenSource();
+            using var selection = new CancellationTokenSource();
+            var pending = Join(stalled.Task, budget.Token, selection.Token);
+            if (expireBudget) budget.Cancel(); else selection.Cancel();
+            try { await pending.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); }
+            catch (OperationCanceledException) { }
+            Check(pending.IsCanceled, expireBudget ? "The original deadline ends a stalled join."
+                : "A newer selection ends a stale join without waiting for the worker.");
+        }
+        stalled.SetResult(true);
     }
 
     private static async Task RunAsync(App app)
@@ -136,12 +196,14 @@ internal static class Program
         var pendingForThree = (CancellationTokenSource?)Field("_imagePrefetchCancellation");
         Check(pendingForThree is not null, "A subsequent observed move schedules one cancellable idle request.");
         var canceledBySelection = pendingForThree!.Token;
-        Invoke("UpdatePreviewFromExplorer", files[4]);
-        Check(canceledBySelection.IsCancellationRequested, "A new selection cancels speculative work before preparing its own preview.");
-        await WaitAsync(() => CurrentPath() == files[4] && Control<TextBlock>("FileNameText").Text == Path.GetFileName(files[4]) && !(bool)Field("_previewLoading")!, "latest photo");
-        var pendingForFour = (CancellationTokenSource?)Field("_imagePrefetchCancellation");
-        Check(pendingForFour is not null, "The latest displayed photo owns its own independent pending speculation.");
-        var canceledByHide = pendingForFour!.Token;
+        // The prediction for #3 is #4. Select another photo to exercise
+        // cancellation rather than adoption of the matching in-flight decode.
+        Invoke("UpdatePreviewFromExplorer", files[2]);
+        Check(canceledBySelection.IsCancellationRequested, "A different selection cancels speculative work before preparing its own preview.");
+        await WaitAsync(() => CurrentPath() == files[2] && Control<TextBlock>("FileNameText").Text == Path.GetFileName(files[2]) && !(bool)Field("_previewLoading")!, "latest photo");
+        var pendingForLatest = (CancellationTokenSource?)Field("_imagePrefetchCancellation");
+        Check(pendingForLatest is not null, "The latest displayed photo owns its own independent pending speculation.");
+        var canceledByHide = pendingForLatest!.Token;
         _window.HidePreview();
         Check(canceledByHide.IsCancellationRequested && Field("_imagePrefetchCancellation") is null, "Hide cancels and detaches the pending speculative owner.");
         await Task.Delay(550);

@@ -12,7 +12,8 @@ internal sealed record PreviewDebugTimingEntry(DateTime TimestampUtc, string Fil
     double? FrameMs, double? PostPreparationFrameMs, double? ExplorerToFrameMs,
     string FrameObservation = "WPF CompositionTarget.Rendering proxy",
     double? ExplorerToRequestMs = null, double? QueueMs = null, double? StartMs = null,
-    double? WorkerMs = null, double? TransferMs = null, bool CacheHit = false, bool JoinedPrefetch = false);
+    double? WorkerMs = null, double? TransferMs = null, bool CacheHit = false, bool JoinedPrefetch = false,
+    bool SharedPixels = false);
 
 /// <summary>Debug-only, bounded diagnostics. File I/O and JSON run away from WPF.</summary>
 internal static class PreviewDebugLog

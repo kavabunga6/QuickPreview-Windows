@@ -85,13 +85,17 @@ internal static class Program
         var shared = cache.GetField("Shared", Flags)!.GetValue(null);
         Task Select(int index) => ((Task)Invoke("LoadRequestAsync", files[index], false, false, true, false, null, true)!)
             .WaitAsync(TimeSpan.FromSeconds(25));
+        var args = Environment.GetCommandLineArgs();
+        var cold = args.Contains("--cold");
+        var target = args.Contains("--paint") ? new RenderTargetBitmap(900, 600, 96, 96, PixelFormats.Pbgra32) : null;
+        var painted = new List<long>();
         var timings = new List<long>();
         var memory = new List<long>();
         for (var i = 0; i < files.Length; i++)
         {
             using var cancel = new CancellationTokenSource();
             Task? pending = null;
-            var delay = i < 3 ? 0 : (i % 4) switch { 0 => 20, 1 => 95, 2 => 400, _ => 0 };
+            var delay = cold || i < 3 ? 0 : (i % 4) switch { 0 => 20, 1 => 95, 2 => 400, _ => 0 };
             if (delay > 0)
             {
                 var policy = typeof(MainWindow).Assembly.GetType("QuickPreview.PreviewDecodePriority")!;
@@ -105,20 +109,37 @@ internal static class Program
             var elapsed = Stopwatch.StartNew();
             var hit = (bool)cache.GetMethod("HasCandidate", Flags)!.Invoke(shared, new object[] { files[i] })!;
             await Select(i);
+            timings.Add(elapsed.ElapsedMilliseconds);
+            if (target is not null)
+            {
+                var image = (BitmapSource)Element<Image>("PreviewImage").Source;
+                var visual = new DrawingVisual();
+                RenderOptions.SetBitmapScalingMode(visual, BitmapScalingMode.HighQuality);
+                var scale = Math.Min(target.Width / image.Width, target.Height / image.Height);
+                using (var draw = visual.RenderOpen())
+                    draw.DrawImage(image, new Rect(0, 0, image.Width * scale, image.Height * scale));
+                target.Render(visual);
+                painted.Add(elapsed.ElapsedMilliseconds);
+            }
             elapsed.Stop();
             if (pending is not null)
             {
                 try { await pending.WaitAsync(TimeSpan.FromSeconds(4)); }
                 catch (OperationCanceledException) { }
             }
-            timings.Add(elapsed.ElapsedMilliseconds);
-            using (var process = Process.GetCurrentProcess()) memory.Add(process.PrivateMemorySize64 / 1048576);
-            Console.WriteLine($"JPEG #{i + 1} prep={elapsed.ElapsedMilliseconds}ms speculativeLead={delay}ms cached={hit} view={View()}");
+            using var process = Process.GetCurrentProcess();
+            memory.Add(process.PrivateMemorySize64 / 1048576);
+            Console.WriteLine($"JPEG #{i + 1} prep={timings[^1]}ms total={elapsed.ElapsedMilliseconds}ms handles={process.HandleCount} working={process.WorkingSet64 / 1048576}MiB speculativeLead={delay}ms cached={hit} view={View()}");
             Check(View() == "ImageView" && Displayed() == files[i] && !window.IsVisible, "JPEG request did not match");
             await Task.Delay(170);
         }
         var sorted = timings.Skip(1).OrderBy(value => value).ToArray();
         Console.WriteLine($"Summary: {files.Length} JPEG first={timings[0]}ms rest p50={sorted[sorted.Length/2]}ms p95={sorted[(int)(sorted.Length*0.95)]}ms max={sorted[^1]}ms, peak sampled private={memory.Max()}MiB, final={memory[^1]}MiB");
+        if (target is not null)
+        {
+            var total = painted.Skip(1).OrderBy(value => value).ToArray();
+            Console.WriteLine($"Including offscreen render: first={painted[0]}ms rest p50={total[total.Length/2]}ms p95={total[(int)(total.Length*0.95)]}ms max={total[^1]}ms");
+        }
         var burst = new List<Task>();
         for (var i = 0; i < 16; i++)
         {

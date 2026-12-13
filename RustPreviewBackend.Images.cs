@@ -30,7 +30,7 @@ internal static partial class RustPreviewBackend
         // background even though explicit foreground previews support them.
         if (prefetch && key is { Length: > 8L * 1024 * 1024 }) return null;
         var result = await RunAsync(kind, path, null, (directory, status) =>
-            new RenderedPreview(PreviewBitmapTransport.Read(Path.Combine(directory, "preview.bgra"), token), status.Summary), token, prefetch);
+            new RenderedPreview(status.SharedImage ?? PreviewBitmapTransport.Read(Path.Combine(directory, "preview.bgra"), token), status.Summary), token, prefetch);
         if (result is not null) await RenderedPreviewCache.Shared.StoreIfCurrentAsync(key, result, token);
         token.ThrowIfCancellationRequested();
         return result;

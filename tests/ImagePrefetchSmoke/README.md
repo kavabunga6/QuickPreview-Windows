@@ -4,12 +4,17 @@
 dotnet run --project tests/ImagePrefetchSmoke -c Release
 ```
 
-Requires the built Rust worker and an interactive Windows desktop. Application
+Append `--policy-only` to test timing, direction changes, joining a pending
+decode and cancellation without a desktop, window or worker.
+
+The full suite requires the built Rust worker and an interactive Windows desktop. Application
 Startup is detached: no global keyboard hooks, tray icon or Explorer window is
 created. Only newly generated synthetic JPEG files are used and checked unchanged.
 
-Production speculation starts after 250 ms of idle viewing and always uses the
-same full-resolution pixels as a selected decode. Uncached sources above 8 MiB
+After two consistent moves, steady navigation (at least 300 ms between
+requests) allows a 16 ms pause after preparation. Rapid repeats below 250 ms
+still require 250 ms of quiet. The predicted decode keeps full-resolution
+pixels and its original deadline when selected. Uncached sources above 8 MiB
 are skipped before starting a worker; already cached large images remain usable.
 
 The test verifies foreground cancellation and admission, a busy decoder gate that

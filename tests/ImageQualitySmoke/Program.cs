@@ -25,13 +25,27 @@ internal static class Program
     [STAThread]
     private static int Main(string[] arguments)
     {
-        if (arguments.Length != 2 || arguments[0] != "--baseline-worker")
-        { Console.Error.WriteLine("--baseline-worker <1.3.13-worker-exe> is required."); return 2; }
+        var pixelsOnly = arguments.Length == 3 && arguments[2] == "--pixels-only";
+        if ((arguments.Length != 2 && !pixelsOnly) || arguments[0] != "--baseline-worker")
+        { Console.Error.WriteLine("Usage: --baseline-worker <baseline-exe> [--pixels-only]"); return 2; }
         _baseline = Path.GetFullPath(arguments[1]);
         _candidate = Environment.GetEnvironmentVariable("QUICKPREVIEW_RUST_WORKER") ?? Path.Combine(AppContext.BaseDirectory, "QuickPreview.ImageWorker.exe");
         if (!File.Exists(_baseline) || !File.Exists(_candidate) || string.Equals(_baseline, _candidate, StringComparison.OrdinalIgnoreCase))
         { Console.Error.WriteLine("Two existing, separate baseline/candidate worker paths are required."); return 2; }
         Directory.CreateDirectory(Output);
+        if (pixelsOnly)
+        {
+            // Generate fixtures on this STA, without starting App, the dispatcher
+            // loop, any windows or the Explorer integration.
+            try { RunAsync(null).GetAwaiter().GetResult(); }
+            catch (Exception error) { Errors.Add(error.ToString()); Console.Error.WriteLine(error); _exit = 1; }
+            finally
+            {
+                Environment.SetEnvironmentVariable("QUICKPREVIEW_RUST_WORKER", _candidate);
+                WriteResult(pixelsOnly: true);
+            }
+            return _exit;
+        }
         var application = new App(); application.InitializeComponent();
         var startup = typeof(App).GetMethod("App_OnStartup", Methods)!;
         application.Startup -= (StartupEventHandler)Delegate.CreateDelegate(typeof(StartupEventHandler), application, startup);
@@ -45,18 +59,25 @@ internal static class Program
                 Environment.SetEnvironmentVariable("QUICKPREVIEW_RUST_WORKER", _candidate);
                 _window?.HidePreview();
                 if (_window is not null) typeof(MainWindow).GetMethod("StopOriginLifetimeMonitoring", Methods)!.Invoke(_window, null);
-                File.WriteAllText(Path.Combine(Output, "result.json"), JsonSerializer.Serialize(new
-                { Passed = _exit == 0 && Errors.Count == 0, WorkerSha256 = Hash(_candidate), Checks, Errors }, new JsonSerializerOptions { WriteIndented = true }));
-                Console.WriteLine($"Image quality: {Checks.Count} checks; errors={Errors.Count}");
+                WriteResult(pixelsOnly: false);
                 application.Shutdown(); Dispatcher.ExitAllFrames();
             }
         }));
         Dispatcher.Run(); return _exit;
     }
 
-    private static async Task RunAsync(App application)
+    private static void WriteResult(bool pixelsOnly)
     {
-        Check(Hash(_candidate) == Hash(_baseline), "The production native decoder is byte-identical to1.3.13; no reduced-resolution or codec change is promoted.");
+        File.WriteAllText(Path.Combine(Output, "result.json"), JsonSerializer.Serialize(new
+        {
+            Passed = _exit == 0 && Errors.Count == 0, PixelsOnly = pixelsOnly,
+            WorkerSha256 = Hash(_candidate), BaselineSha256 = Hash(_baseline), Checks, Errors
+        }, new JsonSerializerOptions { WriteIndented = true }));
+        Console.WriteLine($"Image quality: {Checks.Count} checks; errors={Errors.Count}");
+    }
+
+    private static async Task RunAsync(App? application)
+    {
         var root = Path.Combine(Output, "fixtures", Guid.NewGuid().ToString("N")); Directory.CreateDirectory(root);
         var jpeg = CreateJpeg(root);
         var paths = Enumerable.Range(1, 8).Select(orientation => WithOrientation(root, jpeg, orientation)).ToArray();
@@ -71,20 +92,49 @@ internal static class Program
             var after = await LoadAsync(paths[index], _candidate);
             var width = index >= 4 ? 3000 : 4000; var height = index >= 4 ? 4000 : 3000;
             Check(after.IsFrozen && after.PixelWidth == width && after.PixelHeight == height,
-                $"EXIF {index + 1}: full12-MP dimensions are retained in the oriented image.");
-            Check(PixelsHash(after) == expectedHash, $"EXIF {index + 1}: every original pixel matches the1.3.13 baseline.");
+                $"EXIF {index + 1}: full 12-MP dimensions are retained in the oriented image.");
+            Check(PixelsHash(after) == expectedHash, $"EXIF {index + 1}: every original pixel matches the baseline.");
+            if (application is null)
+            {
+                Check(after is InteropBitmap, $"EXIF {index + 1}: WIC delivered a shared-memory bitmap.");
+                VerifyAfterCollection(after, expectedHash, $"EXIF {index + 1}");
+            }
             AssertCorners(after, index + 1);
-            if (index == 0) first = after;
+            if (index == 0 && application is not null) first = after;
         }
         var beforePng = await LoadAsync(png, _baseline); var afterPng = await LoadAsync(png, _candidate);
-        Check(PixelsHash(beforePng) == PixelsHash(afterPng), "All PNG alpha/premultiplied pixels match the baseline exactly.");
+        var expectedPngHash = PixelsHash(beforePng);
+        Check(afterPng.IsFrozen && afterPng.PixelWidth == 320 && afterPng.PixelHeight == 240 &&
+            expectedPngHash == PixelsHash(afterPng), "All PNG alpha/premultiplied pixels match the baseline exactly.");
+        if (application is null) VerifyAfterCollection(afterPng, expectedPngHash, "PNG");
         var alpha = new byte[4]; afterPng.CopyPixels(new Int32Rect(100, 100, 1, 1), alpha, 4, 0);
         Check(alpha[3] == 128, "The transparent PNG retains its original alpha.");
         ClearCache(); Environment.SetEnvironmentVariable("QUICKPREVIEW_RUST_WORKER", _candidate);
+        if (application is not null) await VerifyWindowAsync(application, paths, first!);
+        foreach (var source in sources)
+            Check(new FileInfo(source.Path).Length == source.Bytes && File.GetLastWriteTimeUtc(source.Path) == source.Modified && Hash(source.Path) == source.Sha,
+                "Generated source bytes and timestamps remain unchanged.");
+        if (application is not null) Check(Errors.Count == 0, "No asynchronous WPF errors occurred.");
+    }
+
+    private static void VerifyAfterCollection(BitmapSource image, string expectedHash, string label)
+    {
+        // The worker has exited. Release cache ownership and finalize any
+        // unreachable transport objects before reading every pixel again.
+        ClearCache();
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        Check(PixelsHash(image) == expectedHash, $"{label}: all pixels survive cache eviction and finalization.");
+        GC.KeepAlive(image);
+    }
+
+    private static async Task VerifyWindowAsync(App application, string[] paths, BitmapSource first)
+    {
         _window = new MainWindow(); application.MainWindow = _window;
         await ShowAsync(paths[0]);
         var displayed = Source();
-        Check(displayed.PixelWidth == 4000 && displayed.PixelHeight == 3000 && PixelsHash(displayed) == PixelsHash(first!),
+        Check(displayed.PixelWidth == 4000 && displayed.PixelHeight == 3000 && PixelsHash(displayed) == PixelsHash(first),
             "The real window's first frame retains the exact full-resolution JPEG pixels.");
         var handle = new WindowInteropHelper(_window).Handle;
         var rectangle = new Rect(_window.Left, _window.Top, _window.Width, _window.Height);
@@ -116,10 +166,6 @@ internal static class Program
         Check((string?)Field("_currentPath") == paths[7] && (bool)Field("_imageFitMode")! &&
             handle == new WindowInteropHelper(_window).Handle,
             "Rapid arrows retain the final oriented full image in the same fitted native window.");
-        foreach (var source in sources)
-            Check(new FileInfo(source.Path).Length == source.Bytes && File.GetLastWriteTimeUtc(source.Path) == source.Modified && Hash(source.Path) == source.Sha,
-                "Generated source bytes and timestamps remain unchanged.");
-        Check(Errors.Count == 0, "No asynchronous WPF errors occurred.");
     }
 
     private static void AssertCorners(BitmapSource image, int orientation)

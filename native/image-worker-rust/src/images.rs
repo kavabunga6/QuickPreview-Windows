@@ -1,11 +1,12 @@
 use std::fs::{File, OpenOptions};
-use std::io::{BufReader, Cursor, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufRead, BufReader, Cursor, Read, Seek, SeekFrom, Write};
 use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 use std::ptr;
 
 use crate::{Result, WorkerError};
-use windows::core::{w, Interface, PROPVARIANT};
+use windows::core::{w, Interface, Owned, PROPVARIANT};
+use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICBitmapFrameDecode,
     IWICBitmapSource, IWICImagingFactory, WICBitmapCacheOnLoad, WICBitmapDitherTypeErrorDiffusion,
@@ -18,6 +19,9 @@ use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
     COINIT_APARTMENTTHREADED,
 };
+use windows::Win32::System::Memory::{
+    MapViewOfFile, UnmapViewOfFile, FILE_MAP_WRITE, MEMORY_MAPPED_VIEW_ADDRESS,
+};
 
 const MAX_SOURCE_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_SOURCE_PIXELS: u64 = 64_000_000;
@@ -26,7 +30,12 @@ const MAX_SOURCE_EDGE: u32 = 32768;
 const MAX_OUTPUT_EDGE: u32 = 16384;
 const GENERIC_ERROR: &str = "Не удалось прочитать изображение. Файл может быть повреждён или использовать неподдерживаемую версию формата.";
 
-pub(crate) fn render(kind: &str, path: &Path, directory: &Path) -> Result<String> {
+pub(crate) fn render(
+    kind: &str,
+    path: &Path,
+    directory: &Path,
+    shared_pixels: &mut bool,
+) -> Result<String> {
     let extension = path
         .extension()
         .and_then(|value| value.to_str())
@@ -81,7 +90,13 @@ pub(crate) fn render(kind: &str, path: &Path, directory: &Path) -> Result<String
     }
     // WIC provides installed Windows codecs, including HEIF/AVIF when present.
     // The Rust fallback covers interchange formats without native C delegates.
-    match render_wic(path, directory, preserve_resolution, &extension) {
+    match render_wic(
+        path,
+        directory,
+        preserve_resolution,
+        &extension,
+        shared_pixels,
+    ) {
         Ok(summary) => Ok(summary),
         Err(WorkerError::Invalid(message)) => Err(WorkerError::Invalid(message)),
         Err(_) => render_pure(
@@ -97,6 +112,7 @@ fn render_wic(
     directory: &Path,
     preserve_resolution: bool,
     extension: &str,
+    shared_pixels: &mut bool,
 ) -> Result<String> {
     let mut input = File::open(path)?;
     let mut signature = [0_u8; 8];
@@ -198,10 +214,72 @@ fn render_wic(
         }
         let (width, height) = source_size(&source)?;
         let (stride, bytes) = output_buffer_size(width, height)?;
-        let mut pixels = vec![0_u8; bytes];
-        source.CopyPixels(ptr::null(), stride, &mut pixels)?;
-        write_transport(directory, width, height, &pixels)?;
+        if let Some(mut section) = PixelSection::request(width, height, bytes) {
+            source.CopyPixels(ptr::null(), stride, section.pixels())?;
+            // A negotiated mapping alone is not proof of a complete image.
+            // If WIC failed, render_pure will return a file instead.
+            *shared_pixels = true;
+        } else {
+            let mut pixels = vec![0_u8; bytes];
+            source.CopyPixels(ptr::null(), stride, &mut pixels)?;
+            write_transport(directory, width, height, &pixels)?;
+        }
         Ok(summary(original_width, original_height, width, height))
+    }
+}
+
+// The parent owns the section and reads it only after successful child exit.
+// The legacy on-disk transport remains available if either side opts out.
+struct PixelSection {
+    view: MEMORY_MAPPED_VIEW_ADDRESS,
+    bytes: usize,
+}
+
+impl PixelSection {
+    fn request(width: u32, height: u32, bytes: usize) -> Option<Self> {
+        if std::env::var("QUICKPREVIEW_WIC_SECTION").as_deref() != Ok("1") {
+            return None;
+        }
+        {
+            let mut output = io::stdout().lock();
+            writeln!(output, "QPBGR01 {width} {height}").ok()?;
+            output.flush().ok()?;
+        }
+        let mut reply = String::new();
+        io::stdin().lock().take(24).read_line(&mut reply).ok()?;
+        let digits = reply.strip_suffix('\n')?.trim_end_matches('\r');
+        if !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let handle = HANDLE(digits.parse::<usize>().ok()? as *mut _);
+        if handle.is_invalid() {
+            return None;
+        }
+        // SAFETY: the parent duplicates a mapping handle into this child before
+        // replying. A successful view retains the section after this handle closes.
+        let view = unsafe {
+            let owned = Owned::new(handle);
+            MapViewOfFile(*owned, FILE_MAP_WRITE, 0, 0, bytes)
+        };
+        if view.Value.is_null() {
+            return None;
+        }
+        Some(Self { view, bytes })
+    }
+
+    fn pixels(&mut self) -> &mut [u8] {
+        // SAFETY: the private mapping covers exactly the validated output size.
+        // WIC is its only writer, and the slice cannot outlive this view.
+        unsafe { std::slice::from_raw_parts_mut(self.view.Value.cast(), self.bytes) }
+    }
+}
+
+impl Drop for PixelSection {
+    fn drop(&mut self) {
+        // SAFETY: this is the unique owner of the view returned by MapViewOfFile.
+        unsafe {
+            let _ = UnmapViewOfFile(self.view);
+        }
     }
 }
 

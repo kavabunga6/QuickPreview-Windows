@@ -89,8 +89,9 @@ fn main() -> ExitCode {
     if !directory.is_dir() {
         return ExitCode::from(2);
     }
+    let mut shared_pixels = false;
     let result = match kind {
-        "native-image" | "image" => images::render(kind, &path, &directory),
+        "native-image" | "image" => images::render(kind, &path, &directory, &mut shared_pixels),
         "pdf" => pdf::render(&path, &directory),
         "model" => models::render(kind, &path, &directory),
         "technical" => technical::render(kind, &path, &directory),
@@ -121,7 +122,8 @@ fn main() -> ExitCode {
     };
     let response = serde_json::json!({
         "Success": success, "Summary": summary, "Error": error, "Unsupported": unsupported,
-        "InfrastructureFailure": infrastructure, "ProtocolVersion": 1, "Kind": kind
+        "InfrastructureFailure": infrastructure, "ProtocolVersion": 1, "Kind": kind,
+        "SharedPixels": shared_pixels
     });
     match File::create(directory.join("result.json"))
         .and_then(|mut output| output.write_all(response.to_string().as_bytes()))

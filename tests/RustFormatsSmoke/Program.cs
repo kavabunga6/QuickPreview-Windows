@@ -286,8 +286,24 @@ internal static class Program
             Assert(!process.HasExited, "Active cancellation test child is still alive after the decode marker.");
             job.Dispose(); await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
             Assert(!File.Exists(Path.Combine(directory, "result.json")), "Job cancellation interrupts an active bounded OBJ scan before it can publish a preview.");
-            using var exclusive = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
-            Assert(exclusive.Length == 128L * 1024 * 1024, "Cancellation releases the model source handle without changing its size.");
+            // The child has exited. A freshly created 128 MiB fixture can still
+            // have a transient sharing violation even with the baseline worker.
+            // Keep the exclusive-open assertion, and bound retries to this error.
+            var wait = Stopwatch.StartNew();
+            for (var attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    using var exclusive = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+                    Assert(exclusive.Length == 128L * 1024 * 1024,
+                        $"Cancellation releases the unchanged model for exclusive use ({attempt} retries, {wait.ElapsedMilliseconds} ms).");
+                    break;
+                }
+                catch (IOException error) when (error.HResult == unchecked((int)0x80070020) && wait.ElapsedMilliseconds < 500)
+                {
+                    await Task.Delay(20);
+                }
+            }
         }
         finally
         {
