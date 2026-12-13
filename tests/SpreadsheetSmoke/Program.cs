@@ -101,11 +101,10 @@ internal static class Program
         Check(Cell((await LoadAsync(epoch)).GetProperty("Sheets")[0], 0, 0).GetProperty("Text").GetString() == "01.01.1904", "1904 workbook date epoch formats serial zero correctly.");
         if (arguments.Contains("--source-only")) return;
 
-        CoreWebView2Environment.SetLoaderDllFolderPath(AppContext.BaseDirectory);
         _window = new MainWindow(); app.MainWindow = _window;
         _browser = Control<WebView2>("SpreadsheetWebView");
         var profile = Path.Combine(artifacts, "profiles", Guid.NewGuid().ToString("N"));
-        Field("_webEnvironmentTask").SetValue(_window, CoreWebView2Environment.CreateAsync(userDataFolder: profile));
+        Environment.SetEnvironmentVariable("WEBVIEW2_USER_DATA_FOLDER", profile);
         var themeType = typeof(App).Assembly.GetType("QuickPreview.ThemeService", true)!;
         using var theme = (IDisposable)Activator.CreateInstance(themeType, nonPublic: true)!;
         themeType.GetMethod("RegisterWindow")!.Invoke(theme, new object[] { _window });

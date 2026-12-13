@@ -6,7 +6,6 @@ using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
-using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.Wpf;
 using WebView2 = Microsoft.Web.WebView2.Wpf.WebView2CompositionControl;
 using Microsoft.Win32.SafeHandles;
@@ -73,10 +72,8 @@ internal static class Program
         app.MainWindow = _window;
         _model = Control<WebView2>("ModelWebView");
         _pdf = Control<WebView2>("PdfWebView");
-        CoreWebView2Environment.SetLoaderDllFolderPath(AppContext.BaseDirectory);
         var profile = Path.Combine(TestRoot, "artifacts", "profiles", Guid.NewGuid().ToString("N"));
-        var environment = CoreWebView2Environment.CreateAsync(userDataFolder: profile);
-        Field("_webEnvironmentTask").SetValue(_window, environment);
+        Environment.SetEnvironmentVariable("WEBVIEW2_USER_DATA_FOLDER", profile);
 
         _window.ShowPreview(step, activateWindow: false);
         await ModelReadyAsync();
@@ -105,9 +102,11 @@ internal static class Program
 
         // Hold initialization after CreateSessionAsync, without letting the session
         // attach to WebView. Minimize must cancel that pending load, not finish it hidden.
-        var originalInitialization = Field("_modelInitializationTask").GetValue(_window);
+        var host = Method("BrowserFor").Invoke(_window, new object[] { _model })!;
+        var initialization = host.GetType().GetField("_initialization", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var originalInitialization = initialization.GetValue(host);
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        Field("_modelInitializationTask").SetValue(_window, gate.Task);
+        initialization.SetValue(host, gate.Task);
         try
         {
             _window.ShowPreview(stl, activateWindow: false);
@@ -131,7 +130,7 @@ internal static class Program
         finally
         {
             gate.TrySetResult();
-            Field("_modelInitializationTask").SetValue(_window, originalInitialization);
+            initialization.SetValue(host, originalInitialization);
         }
 
         // Exact regression window: minimization in the 80ms coalescing delay,

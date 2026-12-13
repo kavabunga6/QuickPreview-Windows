@@ -6,7 +6,6 @@ using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -14,7 +13,6 @@ using System.Windows.Threading;
 using System.Xml;
 using System.Xml.Linq;
 using Microsoft.Web.WebView2.Core;
-using WpfButton = System.Windows.Controls.Button;
 using FontFamily = System.Windows.Media.FontFamily;
 
 namespace QuickPreview;
@@ -34,8 +32,6 @@ public partial class MainWindow : Window
         0.05, 0.10, 0.125, 0.25, 0.33, 0.50, 0.67, 0.75, 1.0, 1.25, 1.50, 2.0, 3.0, 4.0, 6.0, 8.0
     };
 
-    private readonly DispatcherTimer _mediaTimer;
-    private readonly MediaPlayer _audioPlayer = new();
     private readonly List<string> _navigationPaths = new();
     // Current request can be ahead of the visible frame during a retained photo swap.
     private string? _currentPath;
@@ -44,18 +40,7 @@ public partial class MainWindow : Window
     private Func<ProcessStartInfo, Process?> _launch = Process.Start;
     private bool _currentPathIsDirectory;
     private int _navigationIndex = -1;
-    private Slider? _activeSlider;
-    private TextBlock? _activeTimeText;
-    private WpfButton? _activePlayPauseButton;
-    private bool _mediaPlaying;
-    private bool _userSeeking;
-    private bool _usingAudioPlayer;
-    private bool _hasActiveMedia;
-    private bool _isMuted;
-    private bool _updatingVolumeControls;
     private bool _pdfWebViewConfigured;
-    private Task? _pdfInitializationTask;
-    private Task? _modelInitializationTask;
     private Task<CoreWebView2Environment>? _webEnvironmentTask;
     private ModelPreviewSession? _modelSession;
     private IPdfPreviewDocument? _nativePdf;
@@ -63,7 +48,6 @@ public partial class MainWindow : Window
     private CancellationTokenSource? _previewCancellation;
     private Task _navigationTail = Task.CompletedTask;
     private int _navigationEpoch;
-    private double _volume = 0.8;
     private double _imageNaturalWidth;
     private double _imageNaturalHeight;
     private double _imageZoom = 1;
@@ -80,16 +64,10 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
-        // Keep the named controls out of the compositor until EnsureBrowserAsync.
-        PdfView.Children.Remove(PdfWebView);
-        ModelView.Children.Remove(ModelWebView);
-        SpreadsheetView.Children.Remove(SpreadsheetWebView);
-        VideoSurface.Children.Remove(VideoWebView);
-        _mediaTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
-        _mediaTimer.Tick += (_, _) => UpdateMediaPosition();
-        _audioPlayer.MediaOpened += (_, _) => { if (_usingAudioPlayer) HandleMediaOpened(); };
-        _audioPlayer.MediaEnded += (_, _) => { if (_usingAudioPlayer) HandleMediaEnded(); };
-        _audioPlayer.MediaFailed += (_, args) => { if (_usingAudioPlayer) HandleMediaFailed(args.ErrorException); };
+        _browserHosts = RegisterBrowsers();
+        _media = new MediaController(VideoMedia);
+        _media.Changed += UpdateMediaPosition;
+        _media.Failed += message => { StopMedia(); ShowError(message); };
         AudioVolumeSlider.ValueChanged += VolumeSlider_ValueChanged;
         VideoVolumeSlider.ValueChanged += VolumeSlider_ValueChanged;
         SyncVolumeControls();
@@ -124,7 +102,7 @@ public partial class MainWindow : Window
         bool preserveWindow, bool preferSource, string? comparisonPath, bool confirmExplorer = false)
     {
         AwaitingExplorerConfirmation = confirmExplorer;
-        _preparedMedia = null;
+        _media.CancelPending();
         SelectPrefetchTarget(path);
         ClosePreviewSearch();
         if (rebuildNavigation) ResetBrowsingSession();
@@ -274,10 +252,7 @@ public partial class MainWindow : Window
         _previewCancellation?.Cancel();
         _previewCancellation?.Dispose();
         _previewCancellation = null;
-        var lastViewer = _visualPreviewView == ModelView ? ModelWebView :
-            _visualPreviewView == PdfView ? PdfWebView :
-            _visualPreviewView == SpreadsheetView ? SpreadsheetWebView :
-            _visualPreviewView == VideoView && _webm is not null ? VideoWebView : null;
+        var lastViewer = _browserHosts.FirstOrDefault(host => host.View == _visualPreviewView && host.Active)?.Control;
         ReleasePdfDocument();
         ReleaseSpreadsheetDocument();
         ResetRepresentations();
@@ -396,193 +371,81 @@ public partial class MainWindow : Window
     private async Task LoadPreviewAsync(string path, PreviewPathInfo pathInfo, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        if (pathInfo.IsDirectory)
-        {
-            await LoadFolderPreviewAsync(path, token);
-            return;
-        }
+        var route = PreviewRouter.Select(path, pathInfo.IsDirectory);
+        if (route.RustKind is { } kind && await TryLoadRustPreviewAsync(kind, path, token)) return;
 
-        if (await TryLoadRustPreviewAsync(path, token)) return;
-
-        var extension = Path.GetExtension(path);
-        if (string.Equals(extension, ".pdf", StringComparison.OrdinalIgnoreCase))
-        {
-            await LoadPdfAsync(path, token);
-            return;
-        }
-
-        if (ModelPreviewService.Supports(path))
-        {
-            await LoadModelAsync(path, token);
-            return;
-        }
-        if (DrawingPreviewService.Supports(path))
-        {
-            await LoadRenderedImageAsync(path, drawing: true, token);
-            return;
-        }
-        if (SvgPreviewService.Supports(path))
-        {
-            var image = await SvgPreviewService.LoadAsync(path, token);
-            token.ThrowIfCancellationRequested();
-            ShowBitmap(image, "SVG · векторное изображение");
-            return;
-        }
-        if (FontPreviewService.Supports(path))
-        {
-            var font = FontPreviewService.Load(path);
-            FontNameText.Text = font.Name;
-            FontDetailsText.Text = font.Details;
-            FontSamplesPanel.SetValue(System.Windows.Documents.TextElement.FontFamilyProperty, font.Family);
-            FileMetaText.Text += "  •  образец шрифта";
-            ShowOnly(FontView);
-            return;
-        }
-        if (DocumentPreviewService.Supports(path))
-        {
-            var document = await DocumentPreviewService.LoadAsync(path, token);
-            token.ThrowIfCancellationRequested();
-            ShowTextContent(document.Text, document.Summary, document.IsMonospaced, document.IsTruncated);
-            return;
-        }
-        if (TabularPreviewService.Supports(path))
-        {
-            await LoadTableAsync(path, token);
-            return;
-        }
-        if (TechnicalPreviewService.Supports(path))
-        {
-            await LoadTechnicalAsync(path, token);
-            return;
-        }
-
-        if (ArchivePreviewService.Supports(path))
-        {
-            await LoadArchiveAsync(path, token);
-            return;
-        }
-
-        if (SpreadsheetPreviewService.Supports(path))
-        {
-            await LoadSpreadsheetAsync(path, token);
-            return;
-        }
-
-        if (OfficePreviewService.Supports(path))
-        {
-            await LoadOfficeAsync(path, token);
-            return;
-        }
-
-        if (ExtendedImagePreviewService.Supports(path))
-        {
-            await LoadRenderedImageAsync(path, drawing: false, token);
-            return;
-        }
-
-        if (FormatCatalog.ImageExtensions.Contains(extension))
-        {
-            await LoadNativeImageAsync(path, token);
-            return;
-        }
-
-        // .ts is also the TypeScript source extension; text gets priority over media.
-        var ambiguousText = extension.ToLowerInvariant() is ".ts" or ".mts" or ".sub" or ".nc" or ".out";
-        if (FormatCatalog.IsKnownText(path) && (!ambiguousText || await LooksLikeTextAsync(path, pathInfo.Length, token)))
-        {
-            token.ThrowIfCancellationRequested();
-            await LoadTextAsync(path, pathInfo.Length, token);
-            return;
-        }
-
-        if (FormatCatalog.AudioExtensions.Contains(extension))
-        {
-            LoadAudio(path, pathInfo.Length, token);
-            return;
-        }
-
-        if (FormatCatalog.VideoExtensions.Contains(extension))
-        {
-            if (extension.Equals(".webm", StringComparison.OrdinalIgnoreCase)) await LoadWebmAsync(path, token);
-            else LoadVideo(path);
-            return;
-        }
-
-        if (await LooksLikeTextAsync(path, pathInfo.Length, token))
-        {
-            token.ThrowIfCancellationRequested();
-            await LoadTextAsync(path, pathInfo.Length, token);
-            return;
-        }
-
+        var handler = route.ProbeText && await LooksLikeTextAsync(path, pathInfo.Length, token)
+            ? PreviewKind.Text : route.Fallback;
         token.ThrowIfCancellationRequested();
-        await LoadSystemPreviewAsync(path, token);
-    }
-
-    private void LoadAudio(string path, long length, CancellationToken token)
-    {
-        ResetAudioArtwork();
-        ConfigureMedia(usingAudioPlayer: true, AudioPositionSlider, AudioTimeText, AudioPlayPauseButton);
-        AudioTitleText.Text = Path.GetFileNameWithoutExtension(path);
-        AudioFormatText.Text = $"{Path.GetExtension(path).TrimStart('.').ToUpperInvariant()}  •  {FormatFileSize(length)}";
-        AudioDurationText.Text = "0:00";
-        AudioDurationHeroText.Text = "—:—";
-        ApplyVolumeState();
-        SyncVolumeControls();
-        ShowOnly(AudioView);
-        _audioPlayer.Open(new Uri(path, UriKind.Absolute));
-        PlayPreparedMedia(_audioPlayer.Play);
-
-        _ = LoadArtworkAsync(path, token);
-    }
-
-    private async Task LoadArtworkAsync(string path, CancellationToken token)
-    {
-        BitmapSource? artwork;
-        try { artwork = await IsolatedPreviewWorker.TryGetThumbnailAsync(path, 512, token); }
-        catch (OperationCanceledException) { return; }
-        if (token.IsCancellationRequested || !_usingAudioPlayer) return;
-        if (!string.Equals(_currentPath, path, StringComparison.OrdinalIgnoreCase) || artwork is null)
-            return;
-
-        AudioArtworkBorder.Background = new ImageBrush(artwork)
+        switch (handler)
         {
-            Stretch = Stretch.UniformToFill,
-            AlignmentX = AlignmentX.Center,
-            AlignmentY = AlignmentY.Center
-        };
-        AudioFallbackIcon.Visibility = Visibility.Collapsed;
-    }
-
-    private void LoadVideo(string path)
-    {
-        ConfigureMedia(usingAudioPlayer: false, VideoPositionSlider, VideoTimeText, VideoPlayPauseButton);
-        ApplyVolumeState();
-        SyncVolumeControls();
-        ShowOnly(VideoView);
-        VideoMedia.Source = new Uri(path, UriKind.Absolute);
-        PlayPreparedMedia(VideoMedia.Play);
-    }
-
-    private void ConfigureMedia(bool usingAudioPlayer, Slider slider, TextBlock timeText, WpfButton playPauseButton)
-    {
-        _usingAudioPlayer = usingAudioPlayer;
-        _hasActiveMedia = true;
-        _activeSlider = slider;
-        _activeTimeText = timeText;
-        _activePlayPauseButton = playPauseButton;
-        _syncingPosition = true;
-        try { slider.Minimum = 0; slider.Maximum = 1; slider.Value = 0; }
-        finally { _syncingPosition = false; }
-        slider.IsEnabled = true;
-        timeText.Text = usingAudioPlayer ? "0:00" : "0:00 / 0:00";
-        playPauseButton.Content = "\uE769";
-    }
-
-    private void StartMediaTimer()
-    {
-        _mediaPlaying = true;
-        _mediaTimer.Start();
+            case PreviewKind.Folder:
+                await LoadFolderPreviewAsync(path, token);
+                break;
+            case PreviewKind.Pdf:
+                await LoadPdfAsync(path, token);
+                break;
+            case PreviewKind.Model3D:
+                await LoadModelAsync(path, token);
+                break;
+            case PreviewKind.Drawing:
+            case PreviewKind.ExtendedImage:
+                await LoadRenderedImageAsync(path, drawing: handler == PreviewKind.Drawing, token);
+                break;
+            case PreviewKind.NativeImage:
+                await LoadNativeImageAsync(path, token);
+                break;
+            case PreviewKind.Svg:
+                var image = await SvgPreviewService.LoadAsync(path, token);
+                token.ThrowIfCancellationRequested();
+                ShowBitmap(image, "SVG · векторное изображение");
+                break;
+            case PreviewKind.Font:
+                var font = FontPreviewService.Load(path);
+                FontNameText.Text = font.Name;
+                FontDetailsText.Text = font.Details;
+                FontSamplesPanel.SetValue(System.Windows.Documents.TextElement.FontFamilyProperty, font.Family);
+                FileMetaText.Text += "  •  образец шрифта";
+                ShowOnly(FontView);
+                break;
+            case PreviewKind.Document:
+                var document = await DocumentPreviewService.LoadAsync(path, token);
+                token.ThrowIfCancellationRequested();
+                ShowTextContent(document.Text, document.Summary, document.IsMonospaced, document.IsTruncated);
+                break;
+            case PreviewKind.Table:
+                await LoadTableAsync(path, token);
+                break;
+            case PreviewKind.Technical:
+                await LoadTechnicalAsync(path, token);
+                break;
+            case PreviewKind.Archive:
+                await LoadArchiveAsync(path, token);
+                break;
+            case PreviewKind.Spreadsheet:
+                await LoadSpreadsheetAsync(path, token);
+                break;
+            case PreviewKind.Office:
+                await LoadOfficeAsync(path, token);
+                break;
+            case PreviewKind.Text:
+                await LoadTextAsync(path, pathInfo.Length, token);
+                break;
+            case PreviewKind.Audio:
+                LoadAudio(path, pathInfo.Length, token);
+                break;
+            case PreviewKind.Webm:
+                await LoadWebmAsync(path, token);
+                break;
+            case PreviewKind.Video:
+                LoadVideo(path);
+                break;
+            case PreviewKind.SystemPreview:
+                await LoadSystemPreviewAsync(path, token);
+                break;
+            default:
+                throw new InvalidOperationException($"Unknown preview handler: {handler}");
+        }
     }
 
     private async Task LoadTextAsync(string path, long length, CancellationToken token)
@@ -667,7 +530,7 @@ public partial class MainWindow : Window
             FileMetaText.Text += "  •  встроенный PDF-просмотр";
             ShowOnly(PdfView);
         }
-        catch (Exception exception) when (IsBrowserFailure(exception))
+        catch (Exception exception) when (BrowserHost.IsBrowserFailure(exception))
         {
             token.ThrowIfCancellationRequested();
             StopPdfSafely();
@@ -727,7 +590,7 @@ public partial class MainWindow : Window
                 core.NavigationStarting -= Starting;
                 core.NavigationCompleted -= Completed;
             }
-            catch (Exception error) when (IsBrowserFailure(error)) { }
+            catch (Exception error) when (BrowserHost.IsBrowserFailure(error)) { }
         }
     }
 
@@ -1054,33 +917,6 @@ public partial class MainWindow : Window
         ShowOnly(preserveImage ? ImageView : LoadingView);
     }
 
-    private void ResetAudioArtwork()
-    {
-        AudioArtworkBorder.SetResourceReference(Border.BackgroundProperty, "AccentSoftBrush");
-        AudioFallbackIcon.Visibility = Visibility.Visible;
-    }
-
-    private void StopMedia()
-    {
-        _preparedMedia = null;
-        _mediaTimer.Stop();
-        _webm?.Dispose();
-        _webm = null;
-        VideoWebView.Visibility = Visibility.Hidden;
-        _audioPlayer.Stop();
-        _audioPlayer.Close();
-        VideoMedia.Stop();
-        VideoMedia.Source = null;
-
-        _hasActiveMedia = false;
-        _usingAudioPlayer = false;
-        _activeSlider = null;
-        _activeTimeText = null;
-        _activePlayPauseButton = null;
-        _mediaPlaying = false;
-        _userSeeking = false;
-    }
-
     private void ShowOnly(UIElement visible)
     {
         RestorePreparingBrowserView();
@@ -1380,294 +1216,6 @@ public partial class MainWindow : Window
         ExplorerSelectionService.CancelPendingNavigation();
         if (!Dispatcher.HasShutdownStarted)
             Dispatcher.BeginInvoke(new Action(() => KeepAboveOriginExplorer()), DispatcherPriority.Input);
-    }
-
-    private bool IsWindowsVideo(object sender) => _hasActiveMedia && !_usingAudioPlayer && _webm is null &&
-        VideoMedia.Source is not null && ReferenceEquals(sender, VideoMedia);
-
-    private void ActiveMedia_MediaOpened(object sender, RoutedEventArgs e)
-    {
-        if (!IsWindowsVideo(sender))
-            return;
-        HandleMediaOpened();
-    }
-
-    private void ActiveMedia_MediaEnded(object sender, RoutedEventArgs e)
-    {
-        if (!IsWindowsVideo(sender))
-            return;
-        HandleMediaEnded();
-    }
-
-    private void ActiveMedia_MediaFailed(object sender, ExceptionRoutedEventArgs e)
-    {
-        if (!IsWindowsVideo(sender))
-            return;
-        HandleMediaFailed(e.ErrorException);
-    }
-
-    private void HandleMediaOpened()
-    {
-        if (!_hasActiveMedia || _activeSlider is null)
-            return;
-
-        var duration = GetActiveDuration();
-        if (duration > TimeSpan.Zero)
-        {
-            _syncingPosition = true;
-            try { _activeSlider.Maximum = duration.TotalSeconds; }
-            finally { _syncingPosition = false; }
-        }
-        if (_mediaPlaying)
-            PlayActiveMedia();
-        UpdateMediaPosition();
-    }
-
-    private void HandleMediaEnded()
-    {
-        if (!_hasActiveMedia)
-            return;
-
-        SetActivePosition(TimeSpan.Zero);
-        PauseActiveMedia();
-        _mediaTimer.Stop();
-        _mediaPlaying = false;
-        if (_activePlayPauseButton is not null)
-            _activePlayPauseButton.Content = "\uE768";
-        UpdateMediaPosition();
-    }
-
-    private void HandleMediaFailed(Exception exception)
-    {
-        StopMedia();
-        ShowError($"Windows не смогла воспроизвести этот формат.\n{exception.Message}");
-    }
-
-    private void PlayPauseButton_Click(object sender, RoutedEventArgs e)
-    {
-        if (!_hasActiveMedia)
-            return;
-
-        if (_mediaPlaying)
-        {
-            PauseActiveMedia();
-            if (_activePlayPauseButton is not null) _activePlayPauseButton.Content = "\uE768";
-        }
-        else
-        {
-            PlayActiveMedia();
-            if (_activePlayPauseButton is not null) _activePlayPauseButton.Content = "\uE769";
-        }
-        _mediaPlaying = !_mediaPlaying;
-        if (_mediaPlaying) _mediaTimer.Start();
-        else { _mediaTimer.Stop(); UpdateMediaPosition(); }
-    }
-
-    private void MediaSlider_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
-    {
-        if (sender is not Slider slider || !_hasActiveMedia || !ReferenceEquals(slider, _activeSlider))
-            return;
-
-        if (FindVisualParent<Thumb>(e.OriginalSource as DependencyObject) is not null)
-        {
-            _userSeeking = true;
-            return;
-        }
-
-        SetMediaPositionFromPointer(slider, e.GetPosition(slider).X);
-        e.Handled = true;
-    }
-
-    private void MediaSlider_PreviewMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
-    {
-        if (sender is not Slider slider || !_hasActiveMedia || !ReferenceEquals(slider, _activeSlider))
-            return;
-
-        if (_userSeeking)
-            SetActivePosition(TimeSpan.FromSeconds(slider.Value));
-        _userSeeking = false;
-        UpdateMediaPosition();
-    }
-
-    private void SetMediaPositionFromPointer(Slider slider, double pointerX)
-    {
-        if (!_hasActiveMedia || slider.ActualWidth <= 0)
-            return;
-
-        var ratio = Math.Clamp(pointerX / slider.ActualWidth, 0, 1);
-        slider.Value = slider.Minimum + (slider.Maximum - slider.Minimum) * ratio;
-    }
-
-    private static T? FindVisualParent<T>(DependencyObject? source) where T : DependencyObject
-    {
-        while (source is not null)
-        {
-            if (source is T result)
-                return result;
-            source = VisualTreeHelper.GetParent(source);
-        }
-        return null;
-    }
-
-    private void UpdateMediaPosition()
-    {
-        if (!_hasActiveMedia || _activeSlider is null || _activeTimeText is null)
-            return;
-
-        if (!_userSeeking)
-        {
-            _syncingPosition = true;
-            try { _activeSlider.Value = Math.Clamp(GetActivePosition().TotalSeconds, _activeSlider.Minimum, _activeSlider.Maximum); }
-            finally { _syncingPosition = false; }
-        }
-
-        var current = TimeSpan.FromSeconds(_activeSlider.Value);
-        var total = GetActiveDuration();
-        if (_usingAudioPlayer)
-        {
-            _activeTimeText.Text = FormatTime(current);
-            AudioDurationText.Text = FormatTime(total);
-            AudioDurationHeroText.Text = FormatTime(total);
-        }
-        else
-        {
-            _activeTimeText.Text = $"{FormatTime(current)} / {VideoDurationLabel(total)}";
-        }
-    }
-
-    private TimeSpan GetActivePosition() => _usingAudioPlayer ? _audioPlayer.Position : _webm?.Position ?? VideoMedia.Position;
-
-    private TimeSpan GetActiveDuration()
-    {
-        if (_webm is not null) return _webm.Duration;
-        var duration = _usingAudioPlayer ? _audioPlayer.NaturalDuration : VideoMedia.NaturalDuration;
-        return duration.HasTimeSpan ? duration.TimeSpan : TimeSpan.Zero;
-    }
-
-    private void SetActivePosition(TimeSpan position)
-    {
-        if (_usingAudioPlayer)
-            _audioPlayer.Position = position;
-        else if (_webm is not null)
-            _webm.Seek(position);
-        else
-            VideoMedia.Position = position;
-    }
-
-    private void PlayActiveMedia()
-    {
-        if (_usingAudioPlayer)
-            _audioPlayer.Play();
-        else if (_webm is not null)
-            _webm.Play();
-        else
-            VideoMedia.Play();
-    }
-
-    private void PauseActiveMedia()
-    {
-        if (_usingAudioPlayer)
-            _audioPlayer.Pause();
-        else if (_webm is not null)
-            _webm.Pause();
-        else
-            VideoMedia.Pause();
-    }
-
-    private string VideoDurationLabel(TimeSpan total) =>
-        _webm is not null && total == TimeSpan.Zero ? "–:––" : FormatTime(total);
-
-    private static string FormatTime(TimeSpan time) =>
-        time.TotalHours >= 1 ? time.ToString(@"h\:mm\:ss") : time.ToString(@"m\:ss");
-
-    private bool _syncingPosition;
-    private void MediaPositionSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
-    {
-        if (!_syncingPosition && _hasActiveMedia && ReferenceEquals(sender, _activeSlider) && _activeTimeText is not null)
-        {
-            if (!_userSeeking) SetActivePosition(TimeSpan.FromSeconds(e.NewValue));
-            var total = GetActiveDuration();
-            var current = FormatTime(TimeSpan.FromSeconds(e.NewValue));
-            _activeTimeText.Text = _usingAudioPlayer ? current : $"{current} / {VideoDurationLabel(total)}";
-        }
-    }
-
-    private void SkipBackwardButton_Click(object sender, RoutedEventArgs e) => SkipMedia(-15);
-    private void SkipForwardButton_Click(object sender, RoutedEventArgs e) => SkipMedia(15);
-
-    private void SkipMedia(double seconds)
-    {
-        if (!_hasActiveMedia)
-            return;
-
-        var duration = GetActiveDuration();
-        var target = Math.Clamp(GetActivePosition().TotalSeconds + seconds, 0, duration.TotalSeconds);
-        SetActivePosition(TimeSpan.FromSeconds(target));
-        UpdateMediaPosition();
-    }
-
-    private void MuteButton_Click(object sender, RoutedEventArgs e)
-    {
-        _isMuted = !_isMuted;
-        if (!_isMuted && _volume <= 0.001)
-            _volume = 0.5;
-        ApplyVolumeState();
-        SyncVolumeControls();
-    }
-
-    private void VolumeSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
-    {
-        if (_updatingVolumeControls)
-            return;
-
-        _volume = Math.Clamp(e.NewValue, 0, 1);
-        _isMuted = _volume <= 0.001;
-        ApplyVolumeState();
-        SyncVolumeControls();
-    }
-
-    private void VolumeSlider_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
-    {
-        if (sender is not Slider slider || slider.ActualWidth <= 0 ||
-            FindVisualParent<Thumb>(e.OriginalSource as DependencyObject) is not null)
-            return;
-
-        var ratio = Math.Clamp(e.GetPosition(slider).X / slider.ActualWidth, 0, 1);
-        slider.Value = slider.Minimum + (slider.Maximum - slider.Minimum) * ratio;
-        e.Handled = true;
-    }
-
-    private void VolumeSlider_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
-    {
-        if (sender is not Slider slider)
-            return;
-
-        slider.Value = Math.Clamp(slider.Value + Math.Sign(e.Delta) * 0.05, slider.Minimum, slider.Maximum);
-        e.Handled = true;
-    }
-
-    private void ApplyVolumeState()
-    {
-        _audioPlayer.Volume = _volume;
-        _audioPlayer.IsMuted = _isMuted;
-        VideoMedia.Volume = _volume;
-        VideoMedia.IsMuted = _isMuted;
-        _webm?.Volume(_volume, _isMuted);
-    }
-
-    private void SyncVolumeControls()
-    {
-        _updatingVolumeControls = true;
-        AudioVolumeSlider.Value = _volume;
-        VideoVolumeSlider.Value = _volume;
-        _updatingVolumeControls = false;
-
-        var icon = _isMuted || _volume <= 0.001 ? "\uE74F" : "\uE767";
-        var tooltip = _isMuted ? "Включить звук" : "Выключить звук";
-        AudioMuteButton.Content = icon;
-        VideoMuteButton.Content = icon;
-        AudioMuteButton.ToolTip = tooltip;
-        VideoMuteButton.ToolTip = tooltip;
     }
 
     private void CloseButton_Click(object sender, RoutedEventArgs e) => HidePreview();

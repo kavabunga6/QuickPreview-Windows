@@ -56,9 +56,10 @@ internal static class Program
         var window = new MainWindow();
         application.MainWindow = window;
         themeType.GetMethod("RegisterWindow")!.Invoke(theme, new object[] { window });
-        // Exercise precisely the fallback used by an installation with a missing native loader.
-        typeof(MainWindow).GetField("_pdfInitializationTask", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .SetValue(window, Task.FromException(new DllNotFoundException("UI fixture: missing WebView2Loader.dll")));
+        const BindingFlags instance = BindingFlags.Instance | BindingFlags.NonPublic;
+        var pdfHost = typeof(MainWindow).GetMethod("BrowserFor", instance)!
+            .Invoke(window, new object[] { window.FindName("PdfWebView") })!;
+        var initialization = pdfHost.GetType().GetField("_initialization", instance)!;
 
         foreach (var themeName in new[] { "light", "dark" })
         {
@@ -74,6 +75,8 @@ internal static class Program
                 VerifyArchiveColumns(list);
                 Capture(window, Path.Combine(screenshots, $"archive-{themeName}-{width:0}.png"));
 
+                // Each failed controller is replaced. Simulate a missing loader on every attempt.
+                initialization.SetValue(pdfHost, Task.FromException(new DllNotFoundException("UI fixture: missing WebView2Loader.dll")));
                 window.ShowPreview(pdfPath, activateWindow: false);
                 await WaitAsync(window, () => Control<Grid>(window, "NativePdfView").IsVisible, "native PDF fallback");
                 await SetSizeAsync(window, width, height);

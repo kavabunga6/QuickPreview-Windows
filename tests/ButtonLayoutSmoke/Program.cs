@@ -57,9 +57,7 @@ internal static class Program
         _window = window;
         app.MainWindow = window;
         themeType.GetMethod("RegisterWindow")!.Invoke(theme, new object[] { window });
-        CoreWebView2Environment.SetLoaderDllFolderPath(AppContext.BaseDirectory);
-        var environment = CoreWebView2Environment.CreateAsync(userDataFolder: Path.Combine(AppContext.BaseDirectory, "WebView2-button-layout"));
-        Field("_webEnvironmentTask").SetValue(window, environment);
+        Environment.SetEnvironmentVariable("WEBVIEW2_USER_DATA_FOLDER", Path.Combine(AppContext.BaseDirectory, "WebView2-button-layout"));
 
         foreach (var themeName in new[] { "light", "dark" })
         {

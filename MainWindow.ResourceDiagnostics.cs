@@ -29,7 +29,7 @@ public partial class MainWindow
         if (stage != "opening")
         {
             try { browserProcesses = _budgetEnvironment?.GetProcessInfos().Count ?? 0; }
-            catch (Exception error) when (IsBrowserFailure(error)) { }
+            catch (Exception error) when (BrowserHost.IsBrowserFailure(error)) { }
         }
         _ = Task.Run(() =>
         {

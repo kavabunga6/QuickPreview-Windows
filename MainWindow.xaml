@@ -537,9 +537,7 @@
               <RowDefinition Height="70" />
             </Grid.RowDefinitions>
             <MediaElement x:Name="VideoMedia" LoadedBehavior="Manual" UnloadedBehavior="Stop"
-                          Stretch="Uniform" ScrubbingEnabled="True"
-                          MediaOpened="ActiveMedia_MediaOpened" MediaEnded="ActiveMedia_MediaEnded"
-                          MediaFailed="ActiveMedia_MediaFailed" />
+                          Stretch="Uniform" ScrubbingEnabled="True" />
             <Grid x:Name="VideoSurface" ClipToBounds="True" IsHitTestVisible="False">
               <wv2:WebView2CompositionControl x:Name="VideoWebView" Focusable="False" />
             </Grid>

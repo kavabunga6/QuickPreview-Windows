@@ -51,7 +51,6 @@ internal static class Program
         Assert(!FormatCatalog.LooksLikeText(new byte[] { 0xC0, 0xAF }, true), "Rejects invalid overlong UTF8.");
         Assert(FormatCatalog.LooksLikeText(new byte[] { 0x61, 0xE2, 0x82 }), "Allows a capped UTF8 sample to end mid-codepoint.");
         Assert(FormatCatalog.IsKnownText("settings.reg") && FormatCatalog.IsKnownText(".env.production") && FormatCatalog.IsKnownText("Dockerfile.dev") && FormatCatalog.IsKnownText("Jenkinsfile"), "Recognizes developer/admin extensionless names.");
-        Assert(FormatCatalog.Classify("source.ts") == PreviewKind.Text, "TypeScript remains text, not a transport-stream video.");
     }
 
     private static async Task CheckSqlite()

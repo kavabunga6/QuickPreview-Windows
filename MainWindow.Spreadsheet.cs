@@ -7,7 +7,6 @@ namespace QuickPreview;
 public partial class MainWindow
 {
     private SpreadsheetPreviewSession? _spreadsheetSession;
-    private Task? _spreadsheetInitializationTask;
     private bool _spreadsheetLoading;
 
     private async Task LoadSpreadsheetAsync(string path, CancellationToken token, SpreadsheetWorkbook? preparedWorkbook = null)

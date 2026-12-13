@@ -397,6 +397,9 @@ internal static partial class Program
             file.CreateEntry("another.csv");
         }
 
+        await PreviewRoutingChecks.CheckAsync(fixtures, path => Prepare(path), View,
+            () => Element<TextBox>("PreviewText").Text, Check);
+
         // Exercise the real preview pipeline with its reveal gate closed.
         await Prepare(text);
         Check(!window.IsVisible && View() == "TextView", "The first prepared file is still hidden");
@@ -573,7 +576,7 @@ internal static partial class Program
         await BrowserFailuresAsync();
         if (Environment.GetCommandLineArgs().Contains("--browser")) await CheckHiddenBrowserAsync(fixtures);
         if (Environment.GetCommandLineArgs().Contains("--webm")) await CheckWebmAsync(fixtures);
-        CheckSeekAndPause();
+        CheckSeekAndPause(fixtures);
         CheckAccentButtons();
         await Prepare(text);
         var firstFile = Element<TextBox>("PreviewText");
@@ -642,7 +645,7 @@ internal static partial class Program
         await Prepare(model);
         Check(View() == "ModelView", "Hidden WebView loads OBJ: " + View() + " " + Element<TextBlock>("ErrorText").Text);
         var browser = Element<Microsoft.Web.WebView2.Wpf.WebView2CompositionControl>("ModelWebView");
-        Check((bool)Invoke("BrowserWorkNeeded", browser)!, "Hidden model stays awake while awaiting Explorer confirmation");
+        Check((bool)Invoke("BrowserWorkNeeded", Invoke("BrowserFor", browser))!, "Hidden model stays awake while awaiting Explorer confirmation");
         Check(browser.CoreWebView2.Profile.IsInPrivateModeEnabled, "3D preview uses an ephemeral profile");
         Check(string.Equals(Path.TrimEndingDirectorySeparator(browser.CoreWebView2.Environment.UserDataFolder),
             Path.Combine(Output, "BrowserProfile"), StringComparison.OrdinalIgnoreCase), "Isolated WebView2 profile");
@@ -759,12 +762,15 @@ internal static partial class Program
         window.HidePreview();
         for (int i = 0; i < 100 && !renderer.HasExited; i++) await Task.Delay(75);
         Check(renderer.HasExited && !cacheTimer.IsEnabled && !browserTimer.IsEnabled, "Long idle releases WebView2");
-        Check(!ReferenceEquals(browser, window.FindName("ModelWebView")) && Field("_webEnvironmentTask").GetValue(window) is null &&
-            Field("_pdfInitializationTask").GetValue(window) is null && Field("_modelInitializationTask").GetValue(window) is null &&
-            Field("_spreadsheetInitializationTask").GetValue(window) is null && Field("_videoInitializationTask").GetValue(window) is null,
+        Check(!ReferenceEquals(browser, window.FindName("ModelWebView")) && Field("_webEnvironmentTask").GetValue(window) is null,
             "Idle releases WebView controllers");
         foreach (var name in new[] { "ModelWebView", "PdfWebView", "SpreadsheetWebView", "VideoWebView" })
-            Check(Element<FrameworkElement>(name).Parent is null, name + " stays detached until needed");
+        {
+            var control = Element<FrameworkElement>(name);
+            var host = Invoke("BrowserFor", control)!;
+            Check(control.Parent is null && host.GetType().GetField("_initialization", Flags)!.GetValue(host) is null,
+                name + " stays detached until needed");
+        }
         foreach (var (file, panel) in new[] { (stl, "ModelView"), (book, "SpreadsheetView"), (pdf, "PdfView") })
         {
             await Prepare(file);
@@ -820,37 +826,77 @@ internal static partial class Program
             Text(Color.FromRgb(255, 0, 0)) == Colors.Black, "Contrasting labels for dark, light and red accents");
     }
 
-    private static void CheckSeekAndPause()
+    private static void CheckSeekAndPause(string fixtures)
     {
+        // Use the real WPF controls and silent PCM. No foreground window, keyboard
+        // hook or synthetic timer state is needed to exercise pause and end.
+        var sound = Path.Combine(fixtures, "silence.wav");
+        using (var file = new BinaryWriter(File.Create(sound)))
+        {
+            const int samples = 8000 * 75;
+            file.Write("RIFF".ToCharArray());
+            file.Write(36 + samples);
+            file.Write("WAVEfmt ".ToCharArray());
+            file.Write(16); file.Write((short)1); file.Write((short)1);
+            file.Write(8000); file.Write(8000); file.Write((short)1); file.Write((short)8);
+            file.Write("data".ToCharArray());
+            file.Write(samples);
+            var pcm = new byte[samples];
+            Array.Fill(pcm, (byte)128);
+            file.Write(pcm);
+        }
+
+        var media = (MediaController)Field("_media").GetValue(window)!;
         var slider = Element<Slider>("AudioPositionSlider");
-        var time = Element<TextBlock>("AudioTimeText");
-        var timer = (DispatcherTimer)Field("_mediaTimer").GetValue(window)!;
-        Invoke("ConfigureMedia", true, slider, time, Element<Button>("AudioPlayPauseButton"));
-        slider.Maximum = 300;
+        var play = Element<Button>("AudioPlayPauseButton");
+        media.PrepareAudio(sound);
+        Check(media.IsPending && !media.IsPlaying, "Audio waits for presentation");
+        slider.Maximum = 75;
         slider.Value = 72;
-        Check(time.Text == "1:12", "Seek updates time even without mouse input");
-        Invoke("StartMediaTimer");
-        Invoke("PlayPauseButton_Click", window, new RoutedEventArgs());
-        Check(!timer.IsEnabled, "Pause stops the 250ms timer");
-        Invoke("StartMediaTimer");
-        Invoke("HandleMediaEnded");
-        Check(!timer.IsEnabled, "End of media stops the timer");
-        Invoke("StopMedia");
+        Check(Element<TextBlock>("AudioTimeText").Text == "1:12", "Seek updates time even without mouse input");
+        media.StartPending();
+        Check(media.IsPlaying, "Starting audio enables position updates");
+        play.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Check(!media.IsPlaying, "Pause stops the 250ms timer");
+        media.Stop();
+        media.PrepareVideo(sound);
+        media.StartPending();
+        Element<MediaElement>("VideoMedia").RaiseEvent(new RoutedEventArgs(MediaElement.MediaEndedEvent));
+        Check(!media.IsPlaying, "End of media stops the timer");
+        media.Stop();
+        media.StartPending();
+        Check(!media.IsActive && !media.IsPlaying, "Confirmation cannot restart a stopped session");
     }
 
     private static async Task BrowserFailuresAsync()
     {
         var old = Element<FrameworkElement>("PdfWebView");
-        var pending = new TaskCompletionSource();
-        Field("_pdfInitializationTask").SetValue(window, pending.Task);
+        var host = Invoke("BrowserFor", old)!;
+        var initialization = host.GetType().GetField("_initialization", Flags)!;
         using var cancel = new CancellationTokenSource();
         cancel.Cancel();
-        try { await (Task)Invoke("EnsureBrowserAsync", old, cancel.Token)!; }
-        catch (OperationCanceledException) { }
-        Check(ReferenceEquals(Field("_pdfInitializationTask").GetValue(window), pending.Task), "Canceling a file preserves pending browser initialization");
-        pending.SetException(new InvalidOperationException("Simulated failure"));
+
+        async Task<TaskCompletionSource> CancelStartAsync(FrameworkElement browser)
+        {
+            var pending = new TaskCompletionSource();
+            initialization.SetValue(host, pending.Task);
+            try { await (Task)Invoke("EnsureBrowserAsync", browser, cancel.Token)!; }
+            catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
+            Check(ReferenceEquals(initialization.GetValue(host), pending.Task), "Canceling a file preserves pending browser initialization");
+            return pending;
+        }
+
+        var stale = await CancelStartAsync(old);
+        host.GetType().GetMethod("Reset", Flags)!.Invoke(host, null);
+        var current = Element<FrameworkElement>("PdfWebView");
+        var active = await CancelStartAsync(current);
+        stale.SetException(new InvalidOperationException("Superseded startup failed"));
         await Dispatcher.Yield(DispatcherPriority.Background);
-        Check(Field("_pdfInitializationTask").GetValue(window) is null && old != Element<FrameworkElement>("PdfWebView"),
+        Check(old != current && current == Element<FrameworkElement>("PdfWebView") &&
+            ReferenceEquals(initialization.GetValue(host), active.Task), "A late failure cannot reset the next controller");
+        active.SetException(new InvalidOperationException("Simulated failure"));
+        await Dispatcher.Yield(DispatcherPriority.Background);
+        Check(initialization.GetValue(host) is null && current != Element<FrameworkElement>("PdfWebView"),
             "A failed browser is replaced before the next request");
     }
 

@@ -6,37 +6,10 @@ namespace QuickPreview;
 
 public partial class MainWindow
 {
-    private async Task<bool> TryLoadRustPreviewAsync(string path, CancellationToken token)
+    private async Task<bool> TryLoadRustPreviewAsync(string kind, string path, CancellationToken token)
     {
-        if (!RustPreviewBackend.IsAvailable) return false;
-        var extension = Path.GetExtension(path);
-        // The interactive PDF browser remains available; its native page
-        // fallback is provided separately by RustPdfPreview.
-        if (extension.Equals(".pdf", StringComparison.OrdinalIgnoreCase)) return false;
-        if (ModelPreviewService.Supports(path))
+        if (kind is "native-image" or "image")
         {
-            using var payload = await RustPreviewBackend.TryPayloadAsync("model", path, token);
-            if (payload is null) return false;
-            token.ThrowIfCancellationRequested();
-            var files = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-            { [Path.GetFileName(path)] = Path.GetFullPath(path) };
-            var parent = Path.GetFullPath(Path.GetDirectoryName(path)!).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
-            foreach (var item in payload.RootElement.GetProperty("Files").EnumerateObject())
-            {
-                if (files.Count > 128 || item.Name.Contains('\\') || item.Name.Split('/').Any(part => part is ".." or "." or ""))
-                    throw new InvalidDataException("Некорректный список файлов 3D-модели.");
-                var target = Path.GetFullPath(item.Value.GetString()!);
-                if (!target.StartsWith(parent, StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidDataException("Ссылка 3D-модели находится за пределами её папки.");
-                files[item.Name] = target;
-            }
-            if (files.Count > 128) throw new InvalidDataException("Превышен бюджет связанных файлов модели.");
-            await LoadModelAsync(path, token, files);
-            return true;
-        }
-        if (SvgPreviewService.Supports(path) || ExtendedImagePreviewService.Supports(path) || FormatCatalog.ImageExtensions.Contains(extension))
-        {
-            var kind = !ExtendedImagePreviewService.Supports(path) && !SvgPreviewService.Supports(path) ? "native-image" : "image";
             await AwaitMatchingPrefetchAsync(path, token);
             var preview = await RustPreviewBackend.TryImageAsync(kind, path, token);
             if (preview is null) return false;
@@ -45,49 +18,64 @@ public partial class MainWindow
             ScheduleImagePrefetch(path, kind);
             return true;
         }
-        if (SpreadsheetPreviewService.Supports(path))
+
+        if (kind is "text" or "technical" or "document" or "office")
         {
-            using var payload = await RustPreviewBackend.TryPayloadAsync("spreadsheet", path, token);
-            if (payload is null) return false;
-            var workbook = await Task.Run(() => ReadRustWorkbook(payload.RootElement, token), token);
+            var result = await RustPreviewBackend.TryTextAsync(kind, path, token);
+            if (result is null) return false;
             token.ThrowIfCancellationRequested();
-            await LoadSpreadsheetAsync(path, token, workbook);
+            ShowTextContent(result.Text, result.Summary, kind is "text" or "technical" || result.IsMonospaced, result.IsTruncated);
             return true;
         }
-        if (ArchivePreviewService.Supports(path))
+
+        using var payload = await RustPreviewBackend.TryPayloadAsync(kind, path, token);
+        if (payload is null) return false;
+        token.ThrowIfCancellationRequested();
+        switch (kind)
         {
-            using var payload = await RustPreviewBackend.TryPayloadAsync("archive", path, token);
-            if (payload is null) return false;
-            var archive = payload.RootElement.Deserialize<ArchivePreviewResult>(RustPreviewBackend.JsonOptions)
-                ?? throw new InvalidDataException("Некорректные данные архива.");
-            token.ThrowIfCancellationRequested();
-            ShowArchiveContent(archive);
-            return true;
+            case "model":
+                await LoadModelAsync(path, token, ReadRustModelFiles(path, payload.RootElement));
+                break;
+            case "spreadsheet":
+                var workbook = await Task.Run(() => ReadRustWorkbook(payload.RootElement, token), token);
+                token.ThrowIfCancellationRequested();
+                await LoadSpreadsheetAsync(path, token, workbook);
+                break;
+            case "archive":
+                var archive = payload.RootElement.Deserialize<ArchivePreviewResult>(RustPreviewBackend.JsonOptions)
+                    ?? throw new InvalidDataException("Некорректные данные архива.");
+                token.ThrowIfCancellationRequested();
+                ShowArchiveContent(archive);
+                break;
+            case "table":
+                var table = payload.RootElement.Deserialize<TabularPreviewResult>(RustPreviewBackend.JsonOptions)
+                    ?? throw new InvalidDataException("Некорректные данные таблицы.");
+                token.ThrowIfCancellationRequested();
+                ShowTableContent(table);
+                break;
+            default:
+                throw new InvalidOperationException($"Unknown Rust preview handler: {kind}");
         }
-        if (TabularPreviewService.Supports(path))
+        return true;
+    }
+
+    private static Dictionary<string, string> ReadRustModelFiles(string path, JsonElement root)
+    {
+        var files = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        { [Path.GetFileName(path)] = Path.GetFullPath(path) };
+        var parent = Path.GetFullPath(Path.GetDirectoryName(path)!)
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        foreach (var item in root.GetProperty("Files").EnumerateObject())
         {
-            using var payload = await RustPreviewBackend.TryPayloadAsync("table", path, token);
-            if (payload is null) return false;
-            var table = payload.RootElement.Deserialize<TabularPreviewResult>(RustPreviewBackend.JsonOptions)
-                ?? throw new InvalidDataException("Некорректные данные таблицы.");
-            token.ThrowIfCancellationRequested();
-            ShowTableContent(table);
-            return true;
+            if (files.Count > 128 || item.Name.Contains('\\') || item.Name.Split('/').Any(part => part is ".." or "." or ""))
+                throw new InvalidDataException("Некорректный список файлов 3D-модели.");
+            var target = Path.GetFullPath(item.Value.GetString()!);
+            if (!target.StartsWith(parent, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Ссылка 3D-модели находится за пределами её папки.");
+            files[item.Name] = target;
         }
-        var textKind = OfficePreviewService.Supports(path) ? "office" : DocumentPreviewService.Supports(path) ? "document" :
-            TechnicalPreviewService.Supports(path) ? "technical" : FormatCatalog.IsKnownText(path) &&
-            !FormatCatalog.AudioExtensions.Contains(extension) && !FormatCatalog.VideoExtensions.Contains(extension) ? "text" : null;
-        if (textKind is null) return false;
-        using (var payload = await RustPreviewBackend.TryPayloadAsync(textKind, path, token))
-        {
-            if (payload is null) return false;
-            var result = payload.RootElement.Deserialize<RustTextPreview>(RustPreviewBackend.JsonOptions)
-                ?? throw new InvalidDataException("Некорректные текстовые данные предпросмотра.");
-            if (result.Text is null || result.Text.Length > 2 * 1024 * 1024) throw new InvalidDataException("Превышен бюджет текста.");
-            token.ThrowIfCancellationRequested();
-            ShowTextContent(result.Text, result.Summary, textKind is "text" or "technical" || result.IsMonospaced, result.IsTruncated);
-            return true;
-        }
+        if (files.Count > 128) throw new InvalidDataException("Превышен бюджет связанных файлов модели.");
+        return files;
     }
 
     private static string PreviewSummary(string summary, bool isTruncated) =>

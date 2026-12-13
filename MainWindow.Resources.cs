@@ -70,11 +70,9 @@ public partial class MainWindow
     private bool NeedsBrowserView(FrameworkElement view) =>
         view.IsVisible || (_presentationPending && !_sourceSelected && ReferenceEquals(view, _visualPreviewView));
 
-    private bool BrowserWorkNeeded(WebView2 browser) => (IsVisible || _presentationPending) && WindowState != WindowState.Minimized &&
-        (ReferenceEquals(browser, ModelWebView) ? _modelLoading || NeedsBrowserView(ModelView) :
-         ReferenceEquals(browser, SpreadsheetWebView) ? _spreadsheetLoading || NeedsBrowserView(SpreadsheetView) :
-         ReferenceEquals(browser, VideoWebView) ? _webmLoading || (_webm is not null && NeedsBrowserView(VideoView)) :
-         _pdfLoading || NeedsBrowserView(PdfView));
+    private bool BrowserWorkNeeded(BrowserHost host) =>
+        (IsVisible || _presentationPending) && WindowState != WindowState.Minimized &&
+        (host.Loading || (host.Active && NeedsBrowserView(host.View)));
 
     private void QueueBrowserResourceUpdate()
     {
@@ -83,20 +81,18 @@ public partial class MainWindow
         Dispatcher.BeginInvoke(new Action(async () =>
         {
             _browserResourceUpdateQueued = false;
-            await UpdateBrowserResourcesAsync(ModelWebView);
-            await UpdateBrowserResourcesAsync(PdfWebView);
-            await UpdateBrowserResourcesAsync(SpreadsheetWebView);
-            await UpdateBrowserResourcesAsync(VideoWebView);
+            foreach (var host in _browserHosts) await UpdateBrowserResourcesAsync(host);
         }), DispatcherPriority.Background);
     }
 
-    private async Task UpdateBrowserResourcesAsync(WebView2 browser)
+    private async Task UpdateBrowserResourcesAsync(BrowserHost host)
     {
+        var browser = host.Control;
         try
         {
             var core = browser.CoreWebView2;
             if (core is null) return;
-            if (BrowserWorkNeeded(browser))
+            if (BrowserWorkNeeded(host))
             {
                 ResumeBrowser(browser);
                 return;
@@ -111,7 +107,7 @@ public partial class MainWindow
                 _suspendingBrowsers.Remove(core);
                 // A new selection can resume/navigate while suspension is pending.
                 // Never let its old completion put the current preview to sleep.
-                if (ReferenceEquals(core, browser.CoreWebView2) && BrowserWorkNeeded(browser))
+                if (host.Control == browser && ReferenceEquals(core, browser.CoreWebView2) && BrowserWorkNeeded(host))
                     ResumeBrowser(browser);
             }
         }

@@ -20,6 +20,7 @@
     <RustWorkerPath Condition="'$(RustWorkerPath)' == ''">$(MSBuildProjectDirectory)\native\image-worker-rust\target\release\quickpreview-image-worker.exe</RustWorkerPath>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="ReviewSmoke" />
     <Resource Include="assets\quickpreview.ico" />
     <Resource Include="assets\quickpreview-tray.ico" />
     <Resource Include="assets\quickpreview-128.png" />

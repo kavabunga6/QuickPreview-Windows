@@ -9,7 +9,6 @@ using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
-using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.Wpf;
 using WebView2 = Microsoft.Web.WebView2.Wpf.WebView2CompositionControl;
 using QuickPreview;
@@ -20,7 +19,6 @@ internal static class Program
     private static readonly List<object> Results=new();
     private static string _label="before";
     private static int _exit;
-    private static CoreWebView2Environment? _environment;
     private static WebView2? _browser;
     private static FrameState? _lastFrames;
     private static MainWindow? _preview;
@@ -64,10 +62,7 @@ internal static class Program
         typeof(App).GetField("_previewWindow",BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(app,_preview);
         RunWatch.Start();
         await MeasureAsync("no-preview-idle",()=>Task.Delay(3000));
-        CoreWebView2Environment.SetLoaderDllFolderPath(AppContext.BaseDirectory);
-        var environmentTask=CoreWebView2Environment.CreateAsync(userDataFolder:Path.Combine(TestRoot,"artifacts","profiles",_label+"-"+Guid.NewGuid().ToString("N")));
-        Field("_webEnvironmentTask").SetValue(_preview,environmentTask);
-        _environment=await environmentTask;
+        Environment.SetEnvironmentVariable("WEBVIEW2_USER_DATA_FOLDER", Path.Combine(TestRoot,"artifacts","profiles",_label+"-"+Guid.NewGuid().ToString("N")));
         _browser=(WebView2)_preview.FindName("ModelWebView");
         await MeasureAsync("step-load",()=>LoadAsync(Path.Combine(fixtures,"cube.step"),10000));
         await InstrumentAsync();
@@ -160,7 +155,7 @@ internal static class Program
         if(RunWatch.ElapsedMilliseconds>75000)throw new TimeoutException("Bounded benchmark budget reached before another phase");
         Console.WriteLine("PHASE "+name);
         var processes=new HashSet<int>{Environment.ProcessId};var browserIds=new HashSet<int>();
-        void RefreshIds(){if(_environment is null)return;foreach(var item in _environment.GetProcessInfos()){processes.Add(item.ProcessId);browserIds.Add(item.ProcessId);}}
+        void RefreshIds(){if(_browser?.CoreWebView2?.Environment is not { } environment)return;foreach(var item in environment.GetProcessInfos()){processes.Add(item.ProcessId);browserIds.Add(item.ProcessId);}}
         RefreshIds();var before=await FramesAsync();
         var beforeCpu=new Dictionary<int,double>();var finalCpu=new Dictionary<int,double>();var memory=new Dictionary<int,long>();
         foreach(var id in browserIds)try{using var process=Process.GetProcessById(id);beforeCpu[id]=process.TotalProcessorTime.TotalMilliseconds;}catch(ArgumentException){}

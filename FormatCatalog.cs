@@ -3,17 +3,10 @@ using System.Text;
 
 namespace QuickPreview;
 
-internal enum PreviewKind
-{
-    Unknown, Folder, Image, Audio, Video, Pdf, Archive, Office, Text, Technical,
-    Model3D, Font, Email, Ebook
-}
-
 internal static class FormatCatalog
 {
-    public static readonly HashSet<string> ImageExtensions = Set(
-        ".png .jpg .jpeg .jpe .jfif .bmp .dib .gif .tif .tiff .ico .wdp .webp .avif .heic .heif .svg .svgz " +
-        ".psd .psb .tga .dds .exr .hdr .jxl .jp2 .j2k .pcx .pbm .pgm .ppm .pnm .qoi .dng .cr2 .nef .arw .raf .orf .rw2 .xcf .kra .ora");
+    public static readonly HashSet<string> NativeImageExtensions = Set(
+        ".png .jpg .jpeg .bmp .dib .gif .tif .tiff .ico .wdp");
     public static readonly HashSet<string> AudioExtensions = Set(
         ".mp3 .wav .wma .aac .m4a .flac .ogg .oga .opus .aiff .aif .aifc .mid .midi");
     public static readonly HashSet<string> VideoExtensions = Set(
@@ -49,20 +42,6 @@ internal static class FormatCatalog
                name.StartsWith(".env.", StringComparison.OrdinalIgnoreCase) ||
                name.StartsWith("Dockerfile.", StringComparison.OrdinalIgnoreCase) ||
                name.StartsWith("Containerfile.", StringComparison.OrdinalIgnoreCase);
-    }
-
-    public static PreviewKind Classify(string path)
-    {
-        if (Directory.Exists(path)) return PreviewKind.Folder;
-        var extension = Path.GetExtension(path);
-        if (extension.Equals(".pdf", StringComparison.OrdinalIgnoreCase)) return PreviewKind.Pdf;
-        if (TechnicalExtensions.Contains(extension)) return PreviewKind.Technical;
-        if (ImageExtensions.Contains(extension)) return PreviewKind.Image;
-        // TypeScript is source code; MPEG transport streams are recognized by sniffing in media code.
-        if (IsKnownText(path)) return PreviewKind.Text;
-        if (AudioExtensions.Contains(extension)) return PreviewKind.Audio;
-        if (VideoExtensions.Contains(extension)) return PreviewKind.Video;
-        return PreviewKind.Unknown;
     }
 
     /// <summary>Returns a Unicode encoding only when the sample is valid readable text.</summary>

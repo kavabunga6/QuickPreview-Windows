@@ -6,7 +6,6 @@ namespace QuickPreview;
 public partial class MainWindow
 {
     internal bool AwaitingExplorerConfirmation { get; private set; }
-    private Action? _preparedMedia;
 
     internal Task PrepareExplorerPreviewAsync(ExplorerSelection files)
     {
@@ -24,23 +23,14 @@ public partial class MainWindow
         AwaitingExplorerConfirmation = false;
         _previewLoading = false;
         LoadingView.Opacity = 0;
-        var play = _preparedMedia;
-        _preparedMedia = null;
         var request = _previewCancellation;
         BringPreviewToFront(_activatePreparedPreview);
         if (!IsVisible || !ReferenceEquals(request, _previewCancellation) || request.IsCancellationRequested) return false;
-        if (play is not null && _hasActiveMedia && _visualPreviewView != ErrorView) PlayPreparedMedia(play);
+        if (_visualPreviewView != ErrorView) _media.StartPending();
         DebugCompletePreview(failed: _visualPreviewView == ErrorView);
         KeepAboveOriginExplorer();
         QueueBrowserResourceUpdate();
         return true;
-    }
-
-    private void PlayPreparedMedia(Action play)
-    {
-        if (AwaitingExplorerConfirmation) { _preparedMedia = play; return; }
-        play();
-        StartMediaTimer();
     }
 
     private readonly ExplorerNavigationQueue _navigationQueue = new();

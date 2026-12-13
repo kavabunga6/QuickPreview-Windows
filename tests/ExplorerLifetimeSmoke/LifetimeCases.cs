@@ -6,7 +6,6 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Threading;
-using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.Wpf;
 using WebView2 = Microsoft.Web.WebView2.Wpf.WebView2CompositionControl;
 using QuickPreview;
@@ -46,8 +45,7 @@ internal static class LifetimeCases
 
             await origin.ForegroundAsync();SelectCurrent(explorer,"Cube.stl");
             var cube=Path.Combine(child,"Cube.stl");Check((string?)Call("TryGetSelectedPath")==cube,"Real origin rebinds selected cube after folder navigation");
-            CoreWebView2Environment.SetLoaderDllFolderPath(AppContext.BaseDirectory);
-            Field("_webEnvironmentTask").SetValue(preview,CoreWebView2Environment.CreateAsync(userDataFolder:Path.Combine(output,"profiles",Guid.NewGuid().ToString("N"))));
+            Environment.SetEnvironmentVariable("WEBVIEW2_USER_DATA_FOLDER", Path.Combine(output,"profiles",Guid.NewGuid().ToString("N")));
             preview.ShowPreview(cube,activateWindow:false);await WaitModelAsync(preview);
             var token=((CancellationTokenSource)Field("_previewCancellation").GetValue(preview)!).Token;
             var session=Field("_modelSession").GetValue(preview)!;

@@ -6,7 +6,6 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Threading;
-using Microsoft.Web.WebView2.Core;
 using QuickPreview;
 using Browser = Microsoft.Web.WebView2.Wpf.WebView2CompositionControl;
 
@@ -51,11 +50,9 @@ internal static class MixedProgram
         Helper("OffsetExchangeFixtures").Invoke(null, new object[] { files });
         var window = new MainWindow(); app.MainWindow = window;
         Field(typeof(App), "_previewWindow").SetValue(app, window);
-        CoreWebView2Environment.SetLoaderDllFolderPath(AppContext.BaseDirectory);
         var profile = Path.Combine(Path.GetTempPath(), "QPRustUi", Guid.NewGuid().ToString("N"));
         Console.WriteLine("BACKEND=" + (useRust ? "Rust" : "C# baseline") + "; WebView profile=" + profile);
-        Field(typeof(MainWindow), "_webEnvironmentTask").SetValue(window,
-            CoreWebView2Environment.CreateAsync(userDataFolder: profile));
+        Environment.SetEnvironmentVariable("WEBVIEW2_USER_DATA_FOLDER", profile);
         var pdf = Control<Browser>(window, "PdfWebView");
         foreach (var name in new[] { "PdfWebView", "ModelWebView", "SpreadsheetWebView" })
         {

@@ -9,7 +9,6 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
-using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.Wpf;
 using WebView2 = Microsoft.Web.WebView2.Wpf.WebView2CompositionControl;
 using QuickPreview;
@@ -112,14 +111,12 @@ internal static class Program
 
             if (!skipBrowser)
             {
-                CoreWebView2Environment.SetLoaderDllFolderPath(AppContext.BaseDirectory);
                 RetireWindow(window);
                 window = new MainWindow();
                 app.MainWindow = window;
                 Check(!window.IsVisible && !window.IsLoaded && new WindowInteropHelper(window).Handle == IntPtr.Zero,
                     "Cold PDF case starts without a shown or initialized window");
-                Field("_webEnvironmentTask").SetValue(window,
-                    CoreWebView2Environment.CreateAsync(userDataFolder: Path.Combine(root, "WebView2-cold-pdf")));
+                Environment.SetEnvironmentVariable("WEBVIEW2_USER_DATA_FOLDER", Path.Combine(root, "WebView2-cold-pdf"));
                 var pdf = Path.Combine(AppContext.BaseDirectory, "seed", "preview.pdf");
                 var coldPdf = BeginShow(window, pdf);
                 await coldPdf.WaitAsync(TimeSpan.FromSeconds(35));
@@ -142,8 +139,7 @@ internal static class Program
                 app.MainWindow = window;
                 Check(!window.IsVisible && !window.IsLoaded && new WindowInteropHelper(window).Handle == IntPtr.Zero,
                     "Cold STL case starts without a shown or initialized window");
-                Field("_webEnvironmentTask").SetValue(window,
-                    CoreWebView2Environment.CreateAsync(userDataFolder: Path.Combine(root, "WebView2-cold-stl")));
+                Environment.SetEnvironmentVariable("WEBVIEW2_USER_DATA_FOLDER", Path.Combine(root, "WebView2-cold-stl"));
                 await BeginShow(window, model).WaitAsync(TimeSpan.FromSeconds(35));
                 await WaitAsync(() => window.IsVisible && View(window, "ModelView").IsVisible && Field("_modelSession").GetValue(window) is not null,
                     "3D model visible after hidden preparation", 35000);
@@ -159,8 +155,7 @@ internal static class Program
                 app.MainWindow = window;
                 Check(!window.IsVisible && !window.IsLoaded && new WindowInteropHelper(window).Handle == IntPtr.Zero,
                     "Cold spreadsheet case starts without a shown or initialized window");
-                Field("_webEnvironmentTask").SetValue(window,
-                    CoreWebView2Environment.CreateAsync(userDataFolder: Path.Combine(root, "WebView2-cold-spreadsheet")));
+                Environment.SetEnvironmentVariable("WEBVIEW2_USER_DATA_FOLDER", Path.Combine(root, "WebView2-cold-spreadsheet"));
                 await BeginShow(window, workbook).WaitAsync(TimeSpan.FromSeconds(35));
                 Check(window.IsVisible && View(window, "SpreadsheetView").IsVisible && Field("_spreadsheetSession").GetValue(window) is not null,
                     "Cold spreadsheet preparation reaches a visible loaded session");

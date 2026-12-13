@@ -91,9 +91,7 @@ internal static class Program
         {
             if (e.NewValue is true) throw new InvalidOperationException("The capture host must stay hidden.");
         };
-        CoreWebView2Environment.SetLoaderDllFolderPath(AppContext.BaseDirectory);
-        Field("_webEnvironmentTask").SetValue(preview, CoreWebView2Environment.CreateAsync(
-            userDataFolder: Path.Combine(AppContext.BaseDirectory, "BrowserProfile")));
+        Environment.SetEnvironmentVariable("WEBVIEW2_USER_DATA_FOLDER", Path.Combine(AppContext.BaseDirectory, "BrowserProfile"));
 
         foreach (var scenario in Gallery)
         {

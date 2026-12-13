@@ -4,6 +4,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
 using Microsoft.Web.WebView2.Core;
+using QuickPreview;
 using Browser = Microsoft.Web.WebView2.Wpf.WebView2CompositionControl;
 
 internal static partial class Program
@@ -29,9 +30,9 @@ internal static partial class Program
         var position = Element<Slider>("VideoPositionSlider");
         var volume = Element<Slider>("VideoVolumeSlider");
         var originalVolume = volume.Value;
-        var timer = (DispatcherTimer)Field("_mediaTimer").GetValue(window)!;
+        var media = (MediaController)Field("_media").GetValue(window)!;
         Browser Viewer() => Element<Browser>("VideoWebView");
-        void Toggle() => Invoke("PlayPauseButton_Click", window, new RoutedEventArgs());
+        void Toggle() => Element<Button>("VideoPlayPauseButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
 
         // Both generated clips have silent audio. Keep the WebView itself muted
         // separately so testing the HTML volume controls cannot produce sound.
@@ -71,21 +72,17 @@ internal static partial class Program
             activeController = controller;
             controller.IsVisible = true;
             Viewer().CoreWebView2.IsMuted = true;
-            var start = (Action)Field("_preparedMedia").GetValue(window)!;
-            Field("_preparedMedia").SetValue(window, null);
-            start();
-            Invoke("StartMediaTimer");
+            media.StartPending();
         }
 
         async Task<CoreWebView2> PlayAsync(string file)
         {
             await Prepare(file);
-            Check(View() == "VideoView" && Displayed() == file && Field("_webm").GetValue(window) is not null,
+            Check(View() == "VideoView" && Displayed() == file && media.HasWebm,
                 $"WebM opens in VideoView, got {View()} {Element<TextBlock>("ErrorText").Text}");
             var core = Viewer().CoreWebView2;
             core.IsMuted = true;
-            var start = Field("_preparedMedia").GetValue(window) as Action;
-            Check(start is not null && !timer.IsEnabled, "Wait for Explorer confirmation before starting playback");
+            Check(media.IsPending && !media.IsPlaying, "Wait for Explorer confirmation before starting playback");
             await ExpectVideoAsync(core, "v.paused && v.currentTime === 0", "No early playback");
             StartHidden();
             await ExpectVideoAsync(core, @"!v.paused && v.currentTime > .1 && v.readyState >= 2 &&
@@ -100,18 +97,18 @@ internal static partial class Program
             {
                 var core = await PlayAsync(clip);
                 for (int i = 0; i < 30 && position.Value == 0; i++) await Task.Delay(25);
-                Check(timer.IsEnabled && position.Maximum is > 1.8 and < 2.2 && position.Value > 0,
+                Check(media.IsPlaying && position.Maximum is > 1.8 and < 2.2 && position.Value > 0,
                     "Decoded duration and position reach the WPF slider");
                 Toggle();
                 await ExpectVideoAsync(core, "v.paused", "Pause");
-                Check(!timer.IsEnabled, "Pause stops position updates");
+                Check(!media.IsPlaying, "Pause stops position updates");
                 position.Value = 1.2;
                 await ExpectVideoAsync(core, "!v.seeking && Math.abs(v.currentTime - 1.2) < .15", "Seek while paused");
                 if (clip == vp8) RenderLayout("webm", "VideoPlayPauseButton", "VideoPositionSlider",
                     "VideoTimeText", "VideoVolumeSlider", "VideoMuteButton");
-                Invoke("MuteButton_Click", window, new RoutedEventArgs());
+                Element<Button>("VideoMuteButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 await ExpectVideoAsync(core, "v.muted", "Mute");
-                Invoke("MuteButton_Click", window, new RoutedEventArgs());
+                Element<Button>("VideoMuteButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 await ExpectVideoAsync(core, "!v.muted", "Unmute silent fixture");
                 volume.Value = .31;
                 await ExpectVideoAsync(core, "Math.abs(v.volume - .31) < .001", "WPF volume reaches video");
@@ -121,14 +118,14 @@ internal static partial class Program
                 if (clip == vp8)
                 {
                     await ExpectVideoAsync(core, "v.paused && v.currentTime < .05", "End of clip resets to the first frame");
-                    Check(!timer.IsEnabled, "End of clip stops the WPF playback timer");
+                    Check(!media.IsPlaying, "End of clip stops the WPF playback timer");
                     Toggle();
                     await ExpectVideoAsync(core, "!v.paused && v.currentTime > .1", "Replay after ending");
                 }
                 HideController();
                 await Prepare(text);
-                Check(View() == "TextView" && Displayed() == text && !timer.IsEnabled &&
-                    Field("_webm").GetValue(window) is null, "Switching away stops active WebM");
+                Check(View() == "TextView" && Displayed() == text && !media.IsPlaying &&
+                    !media.HasWebm, "Switching away stops active WebM");
             }
 
             var recordingCore = await PlayAsync(recording);
@@ -142,7 +139,7 @@ internal static partial class Program
             await Prepare(broken);
             StartHidden();
             for (var i = 0; i < 80 && View() != "ErrorView"; i++) await Task.Delay(50);
-            Check(View() == "ErrorView" && !timer.IsEnabled && Field("_preparedMedia").GetValue(window) is null,
+            Check(View() == "ErrorView" && !media.IsPlaying && !media.IsPending,
                 "Invalid WebM cannot start playback");
             HideController();
             var earlier = Prepare(vp8);
@@ -151,14 +148,14 @@ internal static partial class Program
             await Task.Delay(12);
             await Task.WhenAll(earlier, middle, Prepare(vp9));
             await Task.Delay(250);
-            Check(View() == "VideoView" && Displayed() == vp9 && !timer.IsEnabled,
+            Check(View() == "VideoView" && Displayed() == vp9 && !media.IsPlaying,
                 "Cancelled clip and stale error cannot replace the last selection");
 
             await PlayAsync(vp9);
             var old = Viewer();
             HideController();
             window.HidePreview();
-            Check(!timer.IsEnabled && Field("_webm").GetValue(window) is null && Displayed() is null,
+            Check(!media.IsPlaying && !media.HasWebm && Displayed() is null,
                 "Hide clears media state");
             for (int i = 0; i < 80 && !(bool)Invoke("CanRetainBrowser")!; i++) await Task.Delay(50);
             Check((bool)Invoke("CanRetainBrowser")!, "Idle WebM controller is blank and suspended");

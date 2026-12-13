@@ -1,6 +1,4 @@
 using System.IO;
-using System.Runtime.InteropServices;
-using System.Windows.Controls;
 using Microsoft.Web.WebView2.Core;
 using Browser = Microsoft.Web.WebView2.Wpf.WebView2CompositionControl;
 
@@ -8,22 +6,45 @@ namespace QuickPreview;
 
 public partial class MainWindow
 {
-    private static readonly TimeSpan BrowserStartBudget = TimeSpan.FromSeconds(12);
+    private readonly BrowserHost[] _browserHosts;
 
-    private static bool IsBrowserFailure(Exception error) => error is WebView2RuntimeNotFoundException or
-        InvalidOperationException or COMException or DllNotFoundException or BadImageFormatException or
-        FileNotFoundException or TimeoutException or NotSupportedException;
+    private BrowserHost[] RegisterBrowsers() => new BrowserHost[]
+    {
+        new(this, ModelWebView, () => _modelLoading, next =>
+        {
+            DisposeModelPreview();
+            ModelWebView = next;
+        }),
+        new(this, PdfWebView, () => _pdfLoading, next =>
+        {
+            _pdfWebViewConfigured = false;
+            PdfWebView = next;
+        }),
+        new(this, SpreadsheetWebView, () => _spreadsheetLoading, next =>
+        {
+            ReleaseSpreadsheetDocument();
+            SpreadsheetWebView = next;
+        }),
+        new(this, VideoWebView, () => _webmLoading, next =>
+        {
+            if (_media.HasWebm) StopMedia();
+            next.Focusable = next.IsHitTestVisible = false;
+            VideoWebView = next;
+        }, VideoView, () => _media.HasWebm)
+    };
+
+    private BrowserHost BrowserFor(Browser browser) => _browserHosts.First(host => host.Control == browser);
 
     private void StopPdfSafely()
     {
         try { PdfWebView.CoreWebView2?.Stop(); }
-        catch (Exception error) when (IsBrowserFailure(error)) { }
+        catch (Exception error) when (BrowserHost.IsBrowserFailure(error)) { }
     }
 
     private void DetachBudgetEnvironment()
     {
         try { if (_budgetEnvironment is { } environment) environment.ProcessInfosChanged -= BrowserProcessesChanged; }
-        catch (Exception error) when (IsBrowserFailure(error)) { }
+        catch (Exception error) when (BrowserHost.IsBrowserFailure(error)) { }
         _budgetEnvironment = null;
     }
 
@@ -40,72 +61,26 @@ public partial class MainWindow
     private static Task<CoreWebView2Environment> CreateEnvironmentAsync() =>
         CoreWebView2Environment.CreateAsync(userDataFolder: BrowserDataFolder.Value);
 
-    // Only the wait belongs to the file. The shared creation is bounded separately
-    // and may finish successfully after that file has been superseded.
-    private async Task EnsureBrowserAsync(Browser browser, CancellationToken token)
-    {
-        // A composition control can capture frames as soon as it has a layout,
-        // even before its CoreWebView2 exists. Attach only on actual demand.
-        if (browser.Parent is null)
-        {
-            var host = browser == PdfWebView ? PdfView : browser == ModelWebView ? ModelView :
-                browser == VideoWebView ? VideoSurface : browser == SpreadsheetWebView ? SpreadsheetView :
-                throw new InvalidOperationException();
-            host.Children.Add(browser);
-            UpdateLayout();
-        }
-        var initialization = browser == PdfWebView ? _pdfInitializationTask ??= StartBrowserAsync(browser) :
-            browser == ModelWebView ? _modelInitializationTask ??= StartBrowserAsync(browser) :
-            browser == VideoWebView ? _videoInitializationTask ??= StartBrowserAsync(browser) :
-            _spreadsheetInitializationTask ??= StartBrowserAsync(browser);
-        try
-        {
-            await initialization.WaitAsync(BrowserStartBudget, token);
-            if (browser.Parent is null) throw new InvalidOperationException("Просмотрщик уже заменён.");
-        }
-        catch (OperationCanceledException) when (token.IsCancellationRequested)
-        {
-            _ = ObserveAbandonedStartAsync(browser, initialization);
-            throw;
-        }
-        catch (Exception exception)
-        {
-            ResetFailedStart(browser, initialization);
-            throw new InvalidOperationException("Не удалось запустить встроенный просмотрщик.", exception);
-        }
-    }
+    private Task EnsureBrowserAsync(Browser browser, CancellationToken token) =>
+        BrowserFor(browser).EnsureAsync(StartBrowserAsync, token);
 
-    private async Task ObserveAbandonedStartAsync(Browser browser, Task initialization)
+    private async Task StartBrowserAsync(BrowserHost host)
     {
-        try { await initialization; }
-        catch { ResetFailedStart(browser, initialization); }
-    }
-
-    private void ResetFailedStart(Browser browser, Task initialization)
-    {
-        if (browser.Parent is null || Dispatcher.HasShutdownStarted) return;
-        var current = browser == PdfWebView ? _pdfInitializationTask :
-            browser == ModelWebView ? _modelInitializationTask :
-            browser == VideoWebView ? _videoInitializationTask : _spreadsheetInitializationTask;
-        if (ReferenceEquals(initialization, current)) ReplaceBrowser(browser);
-    }
-
-    private async Task StartBrowserAsync(Browser browser)
-    {
+        var browser = host.Control;
         var creation = _webEnvironmentTask ??= CreateEnvironmentAsync();
         CoreWebView2Environment environment;
-        try { environment = await creation.WaitAsync(BrowserStartBudget); }
+        try { environment = await creation.WaitAsync(BrowserHost.StartBudget); }
         catch
         {
             if (ReferenceEquals(creation, _webEnvironmentTask)) _webEnvironmentTask = null;
             throw;
         }
-        if (browser.Parent is null) return;
+        if (host.Control != browser) return;
         // Do not retain local document history or the model cache between sessions.
         var options = environment.CreateCoreWebView2ControllerOptions();
         options.IsInPrivateModeEnabled = true;
-        await browser.EnsureCoreWebView2Async(environment, options).WaitAsync(BrowserStartBudget);
-        if (browser.Parent is null) return;
+        await browser.EnsureCoreWebView2Async(environment, options).WaitAsync(BrowserHost.StartBudget);
+        if (host.Control != browser) return;
         var core = browser.CoreWebView2;
         core.ProcessFailed += (_, args) =>
         {
@@ -114,57 +89,19 @@ public partial class MainWindow
             var exited = args.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited;
             Dispatcher.BeginInvoke(new Action(() =>
             {
-                if (browser.Parent is null) return;
+                if (host.Control != browser) return;
                 if (exited && ReferenceEquals(creation, _webEnvironmentTask))
                 {
                     _webEnvironmentTask = null;
                     DetachBudgetEnvironment();
                 }
-                var parentView = browser == VideoWebView ? VideoView : browser.Parent;
-                var affected = BrowserWorkNeeded(browser);
-                ReplaceBrowser(browser);
+                var affected = BrowserWorkNeeded(host);
+                host.Reset();
                 if (affected && ((!_previewLoading && IsVisible) ||
-                    (AwaitingExplorerConfirmation && _displayed is not null)) && ReferenceEquals(parentView, _visualPreviewView))
+                    (AwaitingExplorerConfirmation && _displayed is not null)) && ReferenceEquals(host.View, _visualPreviewView))
                     ShowError("Встроенный просмотрщик завершил работу. Нажмите F5 для повторной загрузки.");
             }));
         };
         ConfigureBrowserResources(core);
-    }
-
-    private void ReplaceBrowser(Browser failed)
-    {
-        if (failed.Parent is not Grid parent) return;
-        var fresh = new Browser { Name = failed.Name };
-        if (failed == ModelWebView)
-        {
-            DisposeModelPreview();
-            ModelWebView = fresh;
-            _modelInitializationTask = null;
-        }
-        else if (failed == SpreadsheetWebView)
-        {
-            ReleaseSpreadsheetDocument();
-            SpreadsheetWebView = fresh;
-            _spreadsheetInitializationTask = null;
-        }
-        else if (failed == VideoWebView)
-        {
-            if (_webm is not null) StopMedia();
-            fresh.Focusable = fresh.IsHitTestVisible = false;
-            VideoWebView = fresh;
-            _videoInitializationTask = null;
-        }
-        else if (failed == PdfWebView)
-        {
-            PdfWebView = fresh;
-            _pdfWebViewConfigured = false;
-            _pdfInitializationTask = null;
-        }
-        else return;
-
-        UnregisterName(failed.Name);
-        parent.Children.Remove(failed);
-        try { failed.Dispose(); } catch (Exception error) when (IsBrowserFailure(error)) { }
-        RegisterName(fresh.Name, fresh);
     }
 }

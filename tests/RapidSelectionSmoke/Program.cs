@@ -95,9 +95,7 @@ internal static class Program
                         _lastSuccessfulPdfSource = uri.LocalPath;
                 };
             };
-            CoreWebView2Environment.SetLoaderDllFolderPath(AppContext.BaseDirectory);
-            Field(typeof(MainWindow), "_webEnvironmentTask").SetValue(preview,
-                CoreWebView2Environment.CreateAsync(userDataFolder: Path.Combine(AppContext.BaseDirectory, "WebView2-test")));
+            Environment.SetEnvironmentVariable("WEBVIEW2_USER_DATA_FOLDER", Path.Combine(AppContext.BaseDirectory, "WebView2-test"));
             preview.IsVisibleChanged += (_, e) => { if (_trackWindow && !(bool)e.NewValue) _visibilityDrops++; };
             Control<FrameworkElement>(preview, "LoadingView").IsVisibleChanged += (_, e) => { if (_trackWindow && (bool)e.NewValue) _loadingEntries++; };
             preview.SourceInitialized += (_, _) =>

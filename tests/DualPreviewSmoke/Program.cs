@@ -62,9 +62,7 @@ internal static class Program
         themeType.GetMethod("RegisterWindow")!.Invoke(theme, new object[] { window });
         Environment.SetEnvironmentVariable("QUICKPREVIEW_TEST_THEME", "light");
         themeType.GetMethod("ApplyTheme", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(theme, null);
-        CoreWebView2Environment.SetLoaderDllFolderPath(AppContext.BaseDirectory);
-        var environmentTask = CoreWebView2Environment.CreateAsync(userDataFolder: Path.Combine(AppContext.BaseDirectory, "WebView2-test"));
-        Field("_webEnvironmentTask").SetValue(window, environmentTask);
+        Environment.SetEnvironmentVariable("WEBVIEW2_USER_DATA_FOLDER", Path.Combine(AppContext.BaseDirectory, "WebView2-test"));
 
         await ShowAsync(window, svg, "ImageView");
         Assert(Tabs(window).SelectedIndex == 0, "SVG opens Visual by default");
@@ -72,6 +70,9 @@ internal static class Program
         await SelectSourceAsync(window, SvgSource);
         SelectVisual(window);
         Assert(ReferenceEquals(image, Control<Image>(window, "PreviewImage").Source), "SVG visual cache survives Text → Visual");
+        // Initialize through the same prepared, arranged view the application uses.
+        window.ShowPreview(step, activateWindow: false);
+        await WaitModelReadyAsync(window);
         await ShowAsync(window, csv, "TableView");
         Assert(Tabs(window).SelectedIndex == 0, "CSV opens Visual by default");
         var rows = Control<ListView>(window, "TableRowsList").ItemsSource;
@@ -81,9 +82,10 @@ internal static class Program
         Assert(ReferenceEquals(rows, Control<ListView>(window, "TableRowsList").ItemsSource), "CSV visual rows survive Text → Visual");
 
         var browser = Control<WebView2>(window, "ModelWebView");
-        await browser.EnsureCoreWebView2Async(await environmentTask);
+        const BindingFlags instance = BindingFlags.Instance | BindingFlags.NonPublic;
+        var host = typeof(MainWindow).GetMethod("BrowserFor", instance)!.Invoke(window, new object[] { browser })!;
         var modelGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        Field("_modelInitializationTask").SetValue(window, modelGate.Task);
+        host.GetType().GetField("_initialization", instance)!.SetValue(host, modelGate.Task);
         window.ShowPreview(step, activateWindow: false);
         await WaitAsync(() => Tabs(window).IsEnabled, "STEP switcher while renderer is loading");
         await SelectSourceAsync(window, stepSource);

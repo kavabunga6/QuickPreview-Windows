@@ -58,7 +58,7 @@ public partial class MainWindow
         {
             return _idleBrowser.CoreWebView2 is { IsSuspended: true, Source: "about:blank" };
         }
-        catch (Exception error) when (IsBrowserFailure(error) || error is NotImplementedException)
+        catch (Exception error) when (BrowserHost.IsBrowserFailure(error) || error is NotImplementedException)
         {
             return false;
         }
@@ -88,17 +88,14 @@ public partial class MainWindow
 
     private void CleanupIdleResources(Browser? keep)
     {
-        var browserActive = _webEnvironmentTask is not null || ModelWebView.Parent is not null ||
-            PdfWebView.Parent is not null || SpreadsheetWebView.Parent is not null || VideoWebView.Parent is not null;
+        var browserActive = _webEnvironmentTask is not null || _browserHosts.Any(host => host.Control.Parent is not null);
         var releaseNativeMemory = RenderedPreviewCache.Shared.Bytes >= 16L * 1024 * 1024 || browserActive;
         TrimCachesIfNeeded(idle: true);
         if (browserActive)
         {
             if (keep is null) DetachBudgetEnvironment();
-            if (keep != ModelWebView) ReplaceBrowser(ModelWebView);
-            if (keep != PdfWebView) ReplaceBrowser(PdfWebView);
-            if (keep != SpreadsheetWebView) ReplaceBrowser(SpreadsheetWebView);
-            if (keep != VideoWebView) ReplaceBrowser(VideoWebView);
+            foreach (var host in _browserHosts)
+                if (host.Control != keep) host.Reset();
             if (keep is null) _webEnvironmentTask = null;
         }
         // InteropBitmap owns native views after their section handles close.
@@ -189,7 +186,7 @@ public partial class MainWindow
                     camera = await ModelWebView.CoreWebView2.ExecuteScriptAsync("window.quickPreviewModel?.captureCamera()")
                         .WaitAsync(TimeSpan.FromMilliseconds(500));
                 }
-                catch (Exception error) when (IsBrowserFailure(error)) { }
+                catch (Exception error) when (BrowserHost.IsBrowserFailure(error)) { }
             }
             if (!ReferenceEquals(previous, _previewCancellation) || previous is not { IsCancellationRequested: false }) return;
             RenderedPreviewCache.Shared.Invalidate(shown.Path);
@@ -224,7 +221,7 @@ public partial class MainWindow
                     .WaitAsync(TimeSpan.FromMilliseconds(500), token);
             }
         }
-        catch (Exception error) when (IsBrowserFailure(error) || error is OperationCanceledException or JsonException)
+        catch (Exception error) when (BrowserHost.IsBrowserFailure(error) || error is OperationCanceledException or JsonException)
         { System.Diagnostics.Debug.WriteLine($"Refresh: {error.GetType().Name}"); }
         finally { _refreshing = false; UpdatePreviewTools(); }
     }
