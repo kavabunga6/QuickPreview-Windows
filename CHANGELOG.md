@@ -8,6 +8,7 @@
 - Follow Explorer selection changes sooner, reuse an in-flight JPEG decode and cancel obsolete work during rapid navigation. Restore a reading-sized window after viewing small photos.
 - Transfer decoded pixels and parsed data from the Rust worker in memory. Keep full-resolution JPEG detail within the existing pixel budget. Debug timings stay on screen with file logging opt-in.
 - Limit the rendered cache to three entries within 128 MiB and parsed results to eight within 16 MiB. Predict at most one nearby local JPEG. Clear both caches and release embedded viewers after 30 seconds with the preview closed.
+- Queue 3D file reads, parsing and mesh batches without waiting for throttled browser timers while the preview is hidden.
 - Match the initial viewing angle of Explorer3DPreview for STL, STEP/STP, 3MF, OBJ, AMF, PLY and OFF when it handles that extension. Preserve manual rotation on refresh.
 - Refresh the [screenshot gallery](assets/screenshots/README.md) with generated demo files. See [performance tests and limitations](docs/PREVIEW_OPTIMIZATION_2026-12-13.md).
 

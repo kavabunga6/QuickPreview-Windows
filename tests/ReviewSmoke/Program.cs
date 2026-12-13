@@ -32,13 +32,19 @@ internal static class Program
         var exit = 1;
         var args = Environment.GetCommandLineArgs();
         var folder = Array.IndexOf(args, "--jpg-folder");
+        var models = Array.IndexOf(args, "--stl-folder");
         var measure = args.Contains("--resources");
+        if (models == args.Length - 1 || (models >= 0 && (measure || folder >= 0)))
+        {
+            Console.Error.WriteLine("Expected --stl-folder <directory> [--paint]");
+            return 1;
+        }
         if ((measure && folder < 0) || folder == args.Length - 1)
         {
             Console.Error.WriteLine("Expected --jpg-folder <directory> [--full] [--cold] [--paint] [--resources]");
             return 1;
         }
-        if (measure) Environment.SetEnvironmentVariable("QUICKPREVIEW_DEBUG_LOGS", null);
+        if (measure || models >= 0) Environment.SetEnvironmentVariable("QUICKPREVIEW_DEBUG_LOGS", null);
 #if DEBUG
         else if (folder < 0) Environment.SetEnvironmentVariable("QUICKPREVIEW_DEBUG_LOGS", "1");
 #endif
@@ -57,7 +63,8 @@ internal static class Program
                 {
                     if (e.NewValue is true) throw new InvalidOperationException("The test window must remain hidden.");
                 };
-                if (folder >= 0)
+                if (models >= 0) await CheckStlSpeedAsync(args[models + 1]);
+                else if (folder >= 0)
                 {
                     resources?.Sample("start");
                     await CheckJpegNavigationAsync(args[folder + 1], resources);
@@ -83,6 +90,95 @@ internal static class Program
         }));
         Dispatcher.Run();
         return exit;
+    }
+
+    private static async Task CheckStlSpeedAsync(string folder)
+    {
+        // Measure the normal hidden preparation path. Do not capture pixels or print paths.
+        var paint = Environment.GetCommandLineArgs().Contains("--paint");
+        var files = new DirectoryInfo(folder).EnumerateFiles("*.stl")
+            .Where(file => file.Length is > 84 and < 16_000_000 &&
+                (file.Attributes & (FileAttributes.Offline | FileAttributes.ReparsePoint)) == 0)
+            .OrderByDescending(file => file.Length).Take(6).ToArray();
+        Check(files.Length >= 3, "Need three local STL inputs");
+        Microsoft.Web.WebView2.Core.CoreWebView2Environment.SetLoaderDllFolderPath(AppContext.BaseDirectory);
+        var profile = Path.Combine(Output, "TimingProfile");
+        var clock = new Stopwatch();
+        var times = new Dictionary<string, List<long>>();
+        var frames = new Dictionary<string, List<long>>();
+        var triangleCounts = new Dictionary<int, int>();
+        async Task Open(int index, string mode)
+        {
+            var path = files[index].FullName;
+            clock.Restart();
+            if (Field("_webEnvironmentTask").GetValue(window) is null)
+                Field("_webEnvironmentTask").SetValue(window,
+                    Microsoft.Web.WebView2.Core.CoreWebView2Environment.CreateAsync(userDataFolder: profile));
+            await Prepare(path);
+            var elapsed = clock.ElapsedMilliseconds;
+            Check(!window.IsVisible && View() == "ModelView" && Displayed() == path,
+                "Unexpected STL result " + index + " " + View() + " " + Element<TextBlock>("ErrorText").Text);
+            var view = Element<Microsoft.Web.WebView2.Wpf.WebView2CompositionControl>("ModelWebView");
+            var core = view.CoreWebView2;
+            if (paint)
+            {
+                // Animation frames are paused in a hidden window. Force just one
+                // real fit/render and wait for WebGL in the test process only.
+                var painted = await core.ExecuteScriptAsync(@"(() => {
+                    const n = window.quickPreviewModel.viewer.GetViewer();
+                    const viewport = document.getElementById('viewport');
+                    OV.Viewer.prototype.ResizeRenderer.call(n, viewport.clientWidth, viewport.clientHeight);
+                    const sphere = n.GetBoundingSphere(() => true);
+                    n.FitSphereToWindow(sphere, false);
+                    n.AdjustClippingPlanesToSphere(sphere);
+                    OV.Viewer.prototype.Render.call(n);
+                    const gl = n.renderer.getContext();
+                    gl.finish();
+                    return !gl.isContextLost() && n.canvas.width > 1 && n.canvas.height > 1 &&
+                        n.renderer.info.render.triangles > 0;
+                })()").WaitAsync(TimeSpan.FromSeconds(5));
+                Check(painted == "true", "No WebGL frame");
+                if (!frames.ContainsKey(mode)) frames[mode] = new();
+                frames[mode].Add(clock.ElapsedMilliseconds);
+            }
+            var metrics = await core.ExecuteScriptAsync(@"(() => {
+                const q = window.quickPreviewModel;
+                const f = performance.getEntriesByType('resource').filter(r=>r.name.includes('/models/')).pop();
+                return [q?.triangles,Math.round(performance.now()),Math.round(f?.startTime),Math.round(f?.responseEnd)];
+            })()");
+            Console.WriteLine($"{mode} index={index} size={files[index].Length} ms={elapsed} pid={core.BrowserProcessId} [triangles,pageAge,fetchStart,fetchEnd]={metrics}");
+            using var values = System.Text.Json.JsonDocument.Parse(metrics);
+            var triangles = values.RootElement[0].GetInt32();
+            Check(triangles > 0 && (triangleCounts.TryAdd(index, triangles) || triangleCounts[index] == triangles),
+                "Missing or inconsistent STL geometry");
+            if (!times.ContainsKey(mode)) times[mode] = new();
+            times[mode].Add(elapsed);
+            await Task.Delay(170);
+        }
+        await Open(0, "cold");
+        for (int i = 1; i < files.Length; i++) await Open(i, "switch");
+        for (int i = 0; i < files.Length; i++)
+        {
+            window.HidePreview();
+            await Task.Delay(450);
+            await Open(i, "reopen");
+        }
+        for (int i = 0; i < 3; i++)
+        {
+            window.HidePreview();
+            await Task.Delay(450);
+            await Open(files.Length - 1, "same");
+        }
+        static double Median(List<long> list)
+        {
+            list.Sort();
+            return (list[(list.Count - 1) / 2] + list[list.Count / 2]) / 2d;
+        }
+        foreach (var (mode, list) in times)
+        {
+            var rendered = paint ? $" frameMedian={Median(frames[mode])} frameMax={frames[mode].Last()}" : "";
+            Console.WriteLine($"{mode} median={Median(list)} max={list.Last()}{rendered}");
+        }
     }
 
     private static Task Prepare(string path, string? other = null) =>
@@ -603,9 +699,11 @@ internal static class Program
             "Workbook loads in the third hidden WebView: " + View() + " " + Element<TextBlock>("ErrorText").Text);
 
         var zip = Path.Combine(fixtures, "test.zip");
+        var stl = Path.Combine(fixtures, "off-center-tetrahedron.STL");
         foreach (var (a, b, target, panel) in new[]
         {
-            (model, pdf, zip, "ArchiveView"), (zip, model, pdf, "PdfView"), (pdf, zip, model, "ModelView")
+            (model, pdf, zip, "ArchiveView"), (zip, model, pdf, "PdfView"), (pdf, zip, model, "ModelView"),
+            (pdf, zip, stl, "ModelView"), (stl, model, stl, "ModelView")
         })
         {
             var first = Prepare(a);

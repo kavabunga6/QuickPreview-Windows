@@ -48,6 +48,24 @@
   let lastHeight = -1;
   const post = message => window.chrome?.webview?.postMessage(message);
 
+  // QuickPreview prepares the model in a hidden WebView. Chromium can batch the
+  // importer's short timers on a one-second clock there. Keep each batch
+  // asynchronous, but queue it as a task instead of a background timer.
+  const tasks = new MessageChannel();
+  const pending = [];
+  tasks.port1.onmessage = () => {
+    if (!disposed) pending.shift()?.();
+  };
+  const enqueue = run => {
+    if (disposed) return;
+    pending.push(run);
+    tasks.port2.postMessage(null);
+  };
+  // Only the bundled OV 0.18 importer uses this runner (file and mesh batches).
+  OV.TaskRunner.prototype.RunOnce = function () {
+    enqueue(() => this.callbacks.runTask(this.current, this.TaskReady.bind(this)));
+  };
+
   const schedule = () => {
     if (disposed || rendering || frame || document.hidden) return;
     frame = requestAnimationFrame(() => {
@@ -102,6 +120,9 @@
     if (disposed) return;
     disposed = true;
     configRequest.abort();
+    pending.length = 0;
+    tasks.port1.close();
+    tasks.port2.close();
     resizeObserver?.disconnect();
     if (frame) cancelAnimationFrame(frame);
     frame = 0;
@@ -334,16 +355,31 @@
       // Intercept the successful import BEFORE OV expands it into Three.js
       // geometry/material arrays. The pinned vendor bundle remains unmodified.
       const importer = viewer.modelLoader.GetImporter();
-      const originalImport = importer.ImportFiles.bind(importer);
-      importer.ImportFiles = (files, settings, callbacks) => originalImport(files, settings, {
-        ...callbacks,
-        onImportSuccess: result => {
-          if (disposed) return;
-          if (!withinBudget(result.model)) { fail('complexity'); return; }
-          importedUpVector = result.upVector;
-          callbacks.onImportSuccess(result);
-        }
-      });
+      // Keep OV's import stages and callbacks; its default ImportFiles
+      // inserts another timer between loading the files and parsing them.
+      importer.ImportFiles = (files, settings, callbacks) => {
+        callbacks.onLoadStart();
+        importer.LoadFiles(files, {
+          onFileListProgress: callbacks.onFileListProgress,
+          onFileLoadProgress: callbacks.onFileLoadProgress,
+          onReady: () => {
+            if (disposed) return;
+            callbacks.onImportStart();
+            enqueue(() => importer.DecompressArchives(importer.fileList, () => {
+              if (disposed) return;
+              importer.ImportLoadedFiles(settings, {
+                ...callbacks,
+                onImportSuccess: result => {
+                  if (disposed) return;
+                  if (!withinBudget(result.model)) { fail('complexity'); return; }
+                  importedUpVector = result.upVector;
+                  callbacks.onImportSuccess(result);
+                }
+              });
+            }));
+          }
+        });
+      };
       resizeObserver = new ResizeObserver(requestResize);
       resizeObserver.observe(viewport);
       viewer.LoadModelFromUrlList(config.modelUrls);
