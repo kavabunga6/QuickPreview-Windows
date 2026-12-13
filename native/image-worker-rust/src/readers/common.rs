@@ -205,7 +205,7 @@ impl Package {
         self.archive.file_names().map(str::to_owned).collect()
     }
     pub(super) fn contains(&self, path: &str) -> bool {
-        self.archive.file_names().any(|name| name == path)
+        self.archive.index_for_name(path).is_some()
     }
     pub(super) fn read(&mut self, path: &str) -> Result<String> {
         let bytes = self.bytes(path, MAX_XML)?;
@@ -357,20 +357,29 @@ impl TextBuffer {
     }
     pub(super) fn push(&mut self, value: &str) {
         let remaining = MAX_CHARS.saturating_sub(self.count);
-        let mut iter = value.chars();
-        let piece: String = iter.by_ref().take(remaining).collect();
-        self.count += piece.chars().count();
-        self.text.push_str(&piece);
-        if iter.next().is_some() {
+        if let Some((end, _)) = value.char_indices().nth(remaining) {
+            self.text.push_str(&value[..end]);
+            self.count = MAX_CHARS;
             self.truncated = true;
+        } else {
+            self.text.push_str(value);
+            self.count += value.chars().count();
         }
     }
     pub(super) fn line(&mut self, value: &str) {
         self.push(value);
-        self.push("\n");
+        // Final formatting is trimmed from the payload and does not itself
+        // mean that any content was omitted.
+        if self.count < MAX_CHARS {
+            self.text.push('\n');
+            self.count += 1;
+        }
     }
-    pub(super) fn full(&self) -> bool {
-        self.count >= MAX_CHARS
+    // Call only at the start of the next paragraph, slide or chapter.
+    pub(super) fn omit_if_full(&mut self) -> bool {
+        let full = self.count >= MAX_CHARS;
+        self.truncated |= full;
+        full
     }
     pub(super) fn field(&mut self, name: &str, value: &str) {
         if !value.trim().is_empty() {

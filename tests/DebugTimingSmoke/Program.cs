@@ -93,8 +93,8 @@ internal static class Program
             "Preparation stages contain bounded non-negative measurements.");
         Check(first.GetProperty("FrameObservation").GetString()!.Contains("proxy", StringComparison.OrdinalIgnoreCase),
             "Log identifies WPF composition as a frame proxy.");
-        Check(first.GetProperty("FileName").GetString() == Path.GetFileName(good) && !first.GetRawText().Contains(fixtures, StringComparison.OrdinalIgnoreCase),
-            "Log records only the filename, without its private folder path.");
+        Check(first.GetProperty("FileId").GetString() == FileId(good) && !first.GetRawText().Contains(Path.GetFileName(good)) && !first.GetRawText().Contains(fixtures, StringComparison.OrdinalIgnoreCase),
+            "Timing log contains no filename or private folder path.");
 
         var gate = (SemaphoreSlim)typeof(App).Assembly.GetType("QuickPreview.IsolatedPreviewWorker", true)!.GetProperty("WorkerGate", Methods)!.GetValue(null)!;
         await gate.WaitAsync();
@@ -169,8 +169,9 @@ internal static class Program
     private static Task WaitImageAsync(string path) => WaitAsync(() => Control<Grid>("ImageView").IsVisible && Control<Image>("PreviewImage").Source is BitmapSource &&
         Control<TextBlock>("FileNameText").Text == Path.GetFileName(path), "requested prepared image");
     private static T Control<T>(string name) where T : FrameworkElement => (T)_window!.FindName(name);
-    private static bool HasRow(string path, string status) => Rows().Any(row => row.GetProperty("FileName").GetString() == Path.GetFileName(path) && row.GetProperty("Status").GetString() == status);
-    private static JsonElement Row(string path, string status) => Rows().Last(row => row.GetProperty("FileName").GetString() == Path.GetFileName(path) && row.GetProperty("Status").GetString() == status);
+    private static string FileId(string path) => (string)typeof(MainWindow).GetMethod("DebugFileId", Methods)!.Invoke(null, new object[] { path })!;
+    private static bool HasRow(string path, string status) => Rows().Any(row => row.GetProperty("FileId").GetString() == FileId(path) && row.GetProperty("Status").GetString() == status);
+    private static JsonElement Row(string path, string status) => Rows().Last(row => row.GetProperty("FileId").GetString() == FileId(path) && row.GetProperty("Status").GetString() == status);
     private static IReadOnlyList<JsonElement> Rows()
     {
         var rows = new List<JsonElement>(); if (!File.Exists(LogPath)) return rows;

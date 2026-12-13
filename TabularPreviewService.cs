@@ -3,7 +3,7 @@ using System.Text;
 
 namespace QuickPreview;
 
-internal sealed record TabularPreviewResult(IReadOnlyList<string> Columns, IReadOnlyList<string[]> Rows, string Summary);
+internal sealed record TabularPreviewResult(IReadOnlyList<string> Columns, IReadOnlyList<string[]> Rows, string Summary, bool IsTruncated = false);
 
 internal static class TabularPreviewService
 {
@@ -55,7 +55,7 @@ internal static class TabularPreviewService
         var rows = records.Skip(1).Select(row => Enumerable.Range(0, width).Select(index => index < row.Length ? row[index] : string.Empty).ToArray()).ToArray();
         var summary = $"Строк: {rows.Length:N0} · столбцов: {width} · разделитель: {(delimiter == '\t' ? "табуляция" : delimiter.ToString())}";
         if (truncated) summary += " · показана часть таблицы";
-        return new TabularPreviewResult(headers, rows, summary);
+        return new TabularPreviewResult(headers, rows, summary, truncated);
 
         void Append(char value) { if (field.Length < 4096) field.Append(value); else truncated = true; }
         void FinishField()

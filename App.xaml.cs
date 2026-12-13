@@ -32,6 +32,8 @@ public partial class App : System.Windows.Application
     private string? _lastObservedSelection;
     private int _visibilityEpoch;
     private bool _openingPreview;
+    private readonly OpeningSelectionSignals _openingSignals = new();
+    private ExplorerSelection? _comparisonSelection;
     private bool _openRequested;
     private int _openRequestVersion;
     private IntPtr _requestedOpenForeground;
@@ -66,6 +68,7 @@ public partial class App : System.Windows.Application
             // Startup settings must never prevent the previewer from launching.
         }
 
+        WorkerWorkspace.StartCleanup();
         _themeService = new ThemeService();
         _themeService.Start();
 
@@ -78,13 +81,14 @@ public partial class App : System.Windows.Application
         CreateTrayIcon();
         _keyboardHook = new GlobalKeyboardHook();
         _keyboardHook.SpacePressed += TogglePreview;
-        _keyboardHook.NavigateRequested += direction => _previewWindow?.Navigate(direction);
+        _keyboardHook.NavigateRequested += (direction, repeat) => _previewWindow?.NavigateKey(direction, repeat);
+        _keyboardHook.NavigationReleased += direction => _previewWindow?.NavigationReleased(direction);
         _keyboardHook.ExplorerNavigationObserved += WakeAfterExplorerNavigation;
         _keyboardHook.CloseRequested += () =>
         {
             _openRequested = false;
             _openRequestVersion++;
-            _previewWindow?.HidePreview();
+            _previewWindow?.CloseSearchOrHide();
         };
         _keyboardHook.Install();
         _selectionTimer = new DispatcherTimer(DispatcherPriority.Background)
@@ -169,21 +173,20 @@ public partial class App : System.Windows.Application
                 var tab = _requestedOpenTab;
                 var generation = ExplorerSelectionService.OriginGeneration;
                 var visibility = _visibilityEpoch;
+                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                var cancellation = deadline.Token;
                 var selection = await ExplorerStaWorker.RunAsync(() =>
                 {
                     if (foreground == IntPtr.Zero || tab == IntPtr.Zero || GetForegroundWindow() != foreground ||
                         ExplorerSelectionService.GetActiveExplorerTab(foreground) != tab ||
                         ExplorerSelectionService.OriginGeneration != generation)
                         return new OpenSelection(null, generation, false);
-                    var path = ExplorerSelectionService.TryGetSelectedPathInTab(foreground, tab);
+                    var files = ExplorerSelectionService.AttachSelection(foreground, tab, cancellation);
                     var resultGeneration = ExplorerSelectionService.OriginGeneration;
-                    var attached = !string.IsNullOrWhiteSpace(path);
-                    if (!attached || GetForegroundWindow() != foreground || !ExplorerSelectionService.IsOriginWindow(foreground) ||
-                        !ExplorerSelectionService.IsOriginTabActive || ExplorerSelectionService.GetActiveExplorerTab(foreground) != tab ||
-                        resultGeneration != unchecked(generation + 1))
-                        path = null;
-                    return new OpenSelection(path, resultGeneration, attached);
-                });
+                    var attached = files is not null;
+                    if (!attached || resultGeneration != unchecked(generation + 1)) files = null;
+                    return new OpenSelection(files, resultGeneration, attached);
+                }, token: cancellation).WaitAsync(cancellation);
                 attachment = selection;
 
                 if (request != _openRequestVersion)
@@ -191,15 +194,38 @@ public partial class App : System.Windows.Application
                     ForgetUnshownOrigin(selection);
                     continue;
                 }
-                if (!CanShowOpenedSelection(selection, foreground, tab, visibility))
+                bool Current() => request == _openRequestVersion &&
+                    CanShowOpenedSelection(selection, foreground, tab, visibility);
+                if (!Current()) return;
+
+                // One owner serializes opening reads, including the final check.
+                // No work is dispatched per WinEvent and no hidden preview can
+                // reveal itself ahead of the confirmation on the Explorer STA.
+                try
                 {
-                    ForgetUnshownOrigin(selection);
-                    return;
+                    await _openingSignals.PrepareLatestAsync(selection.Files!, Current,
+                        files => _previewWindow.PrepareExplorerPreviewAsync(files),
+                        async () =>
+                        {
+                            using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                            var token = budget.Token;
+                            return await ExplorerStaWorker.RunAsync(() =>
+                                selection.Generation == ExplorerSelectionService.OriginGeneration &&
+                                GetForegroundWindow() == foreground && ExplorerSelectionService.IsOriginTabActive
+                                    ? ExplorerSelectionService.ReadOriginSelection(opening: true) : null,
+                                token: token).WaitAsync(token);
+                        },
+                        confirmed =>
+                        {
+                            if (_previewWindow.PresentExplorerPreview(confirmed))
+                                _comparisonSelection = _previewWindow.IsComparingImages ? confirmed : null;
+                        });
                 }
-                // The preview validates filesystem metadata through its bounded
-                // reader. A duplicate unbounded SMB stat must not hold opening.
-                await _previewWindow.ShowPreviewWhenReadyAsync(selection.Path!, activateWindow: false,
-                    () => request == _openRequestVersion && CanShowOpenedSelection(selection, foreground, tab, visibility));
+                finally
+                {
+                    if (_previewWindow.AwaitingExplorerConfirmation)
+                        _previewWindow.HidePreviewWithoutRestoringOriginFocus();
+                }
                 if (request == _openRequestVersion) _openRequested = false;
             }
         }
@@ -217,7 +243,7 @@ public partial class App : System.Windows.Application
 
     private bool CanShowOpenedSelection(OpenSelection selection, IntPtr foreground, IntPtr tab, int visibility) =>
         !_shuttingDown && _openRequested && _previewWindow is { IsVisible: false } &&
-        visibility == _visibilityEpoch && !string.IsNullOrWhiteSpace(selection.Path) &&
+        visibility == _visibilityEpoch && selection.Files is not null &&
         selection.Generation == ExplorerSelectionService.OriginGeneration &&
         GetForegroundWindow() == foreground && ExplorerSelectionService.IsOriginWindow(foreground) &&
         ExplorerSelectionService.IsOriginTabActive && ExplorerSelectionService.GetActiveExplorerTab(foreground) == tab;
@@ -243,6 +269,7 @@ public partial class App : System.Windows.Application
         _debugSelectionEventAt = null;
 #endif
         _visibilityEpoch++;
+        if (_previewWindow is not { IsVisible: true }) _comparisonSelection = null;
         _originWasForeground = false;
         _lastObservedSelection = null;
         _lastSelectionChangeAt = _selectionClock.ElapsedMilliseconds;
@@ -269,6 +296,7 @@ public partial class App : System.Windows.Application
         // This native z-order check is cheap and stays on the UI thread even
         // while the slower Shell selection read is pending or idle-throttled.
         _previewWindow.KeepAboveOriginExplorer();
+        if (!_previewWindow.IsFollowingSelection) return;
         var startedAt = _selectionClock.ElapsedMilliseconds;
         if (!_originWasForeground)
         {
@@ -287,15 +315,16 @@ public partial class App : System.Windows.Application
     {
         try
         {
-            var selectedPath = await ExplorerStaWorker.RunAsync(() =>
+            var selected = await ExplorerStaWorker.RunAsync(() =>
             {
                 if (generation != ExplorerSelectionService.OriginGeneration || GetForegroundWindow() != foreground ||
                     !ExplorerSelectionService.IsOriginWindow(foreground) || !ExplorerSelectionService.IsOriginTabActive) return null;
-                var path = ExplorerSelectionService.TryGetSelectedPathInOriginWindow();
+                var path = ExplorerSelectionService.ReadOriginSelection();
                 return generation == ExplorerSelectionService.OriginGeneration && GetForegroundWindow() == foreground &&
                     ExplorerSelectionService.IsOriginWindow(foreground) && ExplorerSelectionService.IsOriginTabActive ? path : null;
             }, DispatcherPriority.Background);
             if (!CanApplySelection(foreground, generation, visibility)) return;
+            var selectedPath = selected?.Path;
             if (!string.Equals(selectedPath, _lastObservedSelection, StringComparison.OrdinalIgnoreCase))
             {
                 _lastObservedSelection = selectedPath;
@@ -312,7 +341,9 @@ public partial class App : System.Windows.Application
                     _previewWindow!.DebugNoteExplorerSelection(selectedPath, timestamp);
                 _debugSelectionEventAt = null;
 #endif
-                _previewWindow!.UpdatePreviewFromExplorer(selectedPath);
+                if (_previewWindow!.IsComparingImages && _comparisonSelection?.SameFiles(selected) == true) return;
+                _comparisonSelection = null;
+                _previewWindow.UpdatePreviewFromExplorer(selectedPath);
             }
         }
         catch (Exception exception)
@@ -332,9 +363,14 @@ public partial class App : System.Windows.Application
     {
         try
         {
-            if (_shuttingDown || _previewWindow is not { IsVisible: true } ||
+            if (_shuttingDown || _previewWindow is not { IsPreviewOpenOrPending: true, IsFollowingSelection: true } ||
                 !ExplorerSelectionService.IsOriginForeground ||
                 !ExplorerSelectionService.IsOriginWindow(GetAncestor(window, 2))) return;
+            if (!_previewWindow.IsVisible)
+            {
+                _openingSignals.Notify();
+                return;
+            }
 #if DEBUG
             // WinEvent time is Windows uptime in milliseconds. Retain the
             // event's original time, including time queued behind UI work.
@@ -369,9 +405,14 @@ public partial class App : System.Windows.Application
 
     private void WakeAfterExplorerNavigation(IntPtr foreground, int generation, long observedAt)
     {
-        if (_shuttingDown || _previewWindow is not { IsVisible: true } ||
+        if (_shuttingDown || _previewWindow is not { IsPreviewOpenOrPending: true, IsFollowingSelection: true } ||
             generation != ExplorerSelectionService.OriginGeneration || GetForegroundWindow() != foreground ||
             !GlobalKeyboardHook.CanObserveExplorerNavigation(foreground)) return;
+        if (!_previewWindow.IsVisible)
+        {
+            _openingSignals.Notify();
+            return;
+        }
 #if DEBUG
         _debugSelectionEventAt = observedAt;
 #endif
@@ -399,7 +440,7 @@ public partial class App : System.Windows.Application
     private void ScheduleSelectionWake()
     {
         if (_shuttingDown || !_selectionEventPending || _selectionReadInFlight ||
-            _previewWindow is not { IsVisible: true } || !ExplorerSelectionService.IsOriginForeground)
+            _previewWindow is not { IsVisible: true, IsFollowingSelection: true } || !ExplorerSelectionService.IsOriginForeground)
             return;
         var remaining = _nextSelectionReadAt - _selectionClock.ElapsedMilliseconds;
         if (remaining <= 0) SynchronizeExplorerSelection();
@@ -411,11 +452,11 @@ public partial class App : System.Windows.Application
     }
 
     private bool CanApplySelection(IntPtr foreground, int generation, int visibility) =>
-        !_shuttingDown && _previewWindow is { IsVisible: true } && visibility == _visibilityEpoch &&
+        !_shuttingDown && _previewWindow is { IsVisible: true, IsFollowingSelection: true } && visibility == _visibilityEpoch &&
         generation == ExplorerSelectionService.OriginGeneration && GetForegroundWindow() == foreground &&
         ExplorerSelectionService.IsOriginWindow(foreground) && ExplorerSelectionService.IsOriginTabActive;
 
-    private sealed record OpenSelection(string? Path, int Generation, bool Attached);
+    private sealed record OpenSelection(ExplorerSelection? Files, int Generation, bool Attached);
 
     [DllImport("user32.dll")]
     private static extern IntPtr GetForegroundWindow();

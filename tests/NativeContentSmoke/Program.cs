@@ -160,20 +160,23 @@ internal static class Program
     {
         using var entered = new ManualResetEventSlim(); using var release = new ManualResetEventSlim();
         var started = 0;
+        const string simulatedShare = @"\\simulated-host\offline";
         var first = FolderPreviewService.RunBoundedAsync(_ =>
         {
             Interlocked.Increment(ref started); entered.Set(); release.Wait(TimeSpan.FromSeconds(3)); return 1;
-        }, -1, CancellationToken.None, TimeSpan.FromMilliseconds(80));
+        }, -1, CancellationToken.None, TimeSpan.FromMilliseconds(80), path: simulatedShare);
         try
         {
             Check(await Task.Run(() => entered.Wait(TimeSpan.FromSeconds(1))), "Original simulated blocked OS read starts.");
             Check(await first == -1, "Blocked directory caller receives a bounded timeout.");
+            var local = await FolderPreviewService.ReadPathInfoAsync(typeof(Program).Assembly.Location, CancellationToken.None);
+            Check(local is { Exists: true }, "A blocked share cannot take the local metadata slot.");
             var second = await FolderPreviewService.RunBoundedAsync(_ => { Interlocked.Increment(ref started); return 2; }, -1,
-                CancellationToken.None, TimeSpan.FromMilliseconds(80));
+                CancellationToken.None, TimeSpan.FromMilliseconds(80), path: simulatedShare);
             Check(second == -1 && started == 1, "A timed-out OS read retains the gate and cannot accumulate new workers.");
         }
         finally { release.Set(); }
-        var third = await FolderPreviewService.RunBoundedAsync(_ => 3, -1, CancellationToken.None, TimeSpan.FromSeconds(1));
+        var third = await FolderPreviewService.RunBoundedAsync(_ => 3, -1, CancellationToken.None, TimeSpan.FromSeconds(1), path: simulatedShare);
         Check(third == 3, "Reader gate reopens after the actual blocked operation exits.");
     }
 

@@ -5,6 +5,9 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../QuickPreview.csproj" />
+    <Compile Include="../../WorkerProcess.cs" Link="WorkerProcess.cs" />
+    <Compile Include="../../WorkerWorkspace.cs" Link="WorkerWorkspace.cs" />
+    <Compile Include="../../PreviewDecodePriority.cs" Link="PreviewDecodePriority.cs" />
     <Compile Include="../../IsolatedPreviewWorker.cs" Link="IsolatedPreviewWorker.cs" />
     <Compile Include="../../PreviewBitmapTransport.cs" Link="PreviewBitmapTransport.cs" />
     <Compile Include="../../RenderedPreviewCache.cs" Link="RenderedPreviewCache.cs" />

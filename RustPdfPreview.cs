@@ -23,9 +23,16 @@ internal sealed class RustPdfPreview : IPdfPreviewDocument
 
     internal static async Task<RustPdfPreview?> TryOpenAsync(string path, CancellationToken token)
     {
-        if (!RustPreviewBackend.IsAvailable) return null;
+        token.ThrowIfCancellationRequested();
         var stamp = await ReadStampAsync(path, token);
-        var first = await RustPreviewBackend.TryPdfAsync(path, 0, token);
+        if (!RustPreviewBackend.IsAvailable) return null;
+        RustPdfFrame? first;
+        try { first = await RustPreviewBackend.TryPdfAsync(path, 0, token); }
+        catch (WorkerUnavailableException)
+        {
+            token.ThrowIfCancellationRequested();
+            return null;
+        }
         token.ThrowIfCancellationRequested();
         if (first is null) return null;
         if (await ReadStampAsync(path, token) != stamp) throw Changed();
@@ -60,12 +67,14 @@ internal sealed class RustPdfPreview : IPdfPreviewDocument
     }
 
     private sealed record FileStamp(long Length, DateTime Modified, DateTime Created);
-    private static Task<FileStamp> ReadStampAsync(string path, CancellationToken token) => Task.Run(() =>
-    {
-        token.ThrowIfCancellationRequested();
-        var file = new FileInfo(path);
-        if (!file.Exists) throw Changed();
-        return new FileStamp(file.Length, file.LastWriteTimeUtc, file.CreationTimeUtc);
-    }, token);
+    private static async Task<FileStamp> ReadStampAsync(string path, CancellationToken token) =>
+        await FolderPreviewService.RunBoundedAsync<FileStamp?>(ct =>
+        {
+            ct.ThrowIfCancellationRequested();
+            var file = new FileInfo(path);
+            if (file.Length > 256L * 1024 * 1024)
+                throw new NotSupportedException("PDF больше 256 МБ для быстрого предпросмотра.");
+            return new FileStamp(file.Length, file.LastWriteTimeUtc, file.CreationTimeUtc);
+        }, null, token, path: path).ConfigureAwait(false) ?? throw Changed();
     private static InvalidOperationException Changed() => new("Документ PDF изменился. Откройте предпросмотр заново.");
 }

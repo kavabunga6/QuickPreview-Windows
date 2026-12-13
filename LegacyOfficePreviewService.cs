@@ -97,7 +97,8 @@ internal static class LegacyOfficePreviewService
                 if (status is EmbeddingUnavailable or LinkUnavailable) continue;
                 ThrowFilterError(status);
                 if ((chunk.Flags & 1) == 0) continue;
-                if (output.Length > 0 && chunk.BreakType != 0) output.AppendLine();
+                if (output.Length > 0 && chunk.BreakType != 0 &&
+                    MaxCharacters - output.Length >= Environment.NewLine.Length) output.AppendLine();
 
                 while (true)
                 {
@@ -109,7 +110,7 @@ internal static class LegacyOfficePreviewService
                     ThrowFilterError(status);
                     var characters = Math.Min((int)Math.Min(length, (uint)buffer.Length), MaxCharacters - output.Length);
                     if (characters > 0) output.Append(buffer, 0, characters);
-                    if (output.Length >= MaxCharacters) { truncated = true; break; }
+                    if (length > characters) { truncated = true; break; }
                     if (status == LastText) break;
                     // Broken third-party handlers must not cause an endless successful empty read.
                     if (length == 0 && ++failures >= 8) { truncated = true; break; }
@@ -121,7 +122,6 @@ internal static class LegacyOfficePreviewService
                 .Replace("\0", string.Empty).Trim(' ', '\r', '\n', '\t');
             if (text.Length == 0)
                 throw new NotSupportedException("Системный обработчик не вернул текст документа. Используйте «Открыть» для просмотра в офисном приложении.");
-            if (truncated) text += "\n\n… Показана часть содержимого. Откройте файл для просмотра целиком.";
             var extension = Path.GetExtension(path);
             var format = extension.Equals(".doc", StringComparison.OrdinalIgnoreCase) ||
                 extension.Equals(".dot", StringComparison.OrdinalIgnoreCase) ? "Word" : "PowerPoint";

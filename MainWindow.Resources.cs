@@ -31,9 +31,7 @@ public partial class MainWindow
                 _previewCancellation?.Cancel();
                 DisposeModelPreview();
                 ReleaseSpreadsheetDocument();
-                try { PdfWebView.CoreWebView2?.Stop(); }
-                catch (Exception exception) when (exception is COMException or InvalidOperationException or ObjectDisposedException)
-                { Debug.WriteLine($"QuickPreview PDF stop: {exception.GetType().Name}"); }
+                StopPdfSafely();
                 _modelLoading = _pdfLoading = _spreadsheetLoading = false;
                 ShowOnly(LoadingView);
             }
@@ -68,10 +66,14 @@ public partial class MainWindow
         { Debug.WriteLine($"QuickPreview PDF release: {exception.GetType().Name}"); }
     }
 
+    // IsVisible stays false until Explorer confirms the first prepared file.
+    private bool NeedsBrowserView(FrameworkElement view) =>
+        view.IsVisible || (_presentationPending && !_sourceSelected && ReferenceEquals(view, _visualPreviewView));
+
     private bool BrowserWorkNeeded(WebView2 browser) => (IsVisible || _presentationPending) && WindowState != WindowState.Minimized &&
-        (ReferenceEquals(browser, ModelWebView) ? _modelLoading || ModelView.IsVisible :
-         ReferenceEquals(browser, SpreadsheetWebView) ? _spreadsheetLoading || SpreadsheetView.IsVisible :
-         _pdfLoading || PdfView.IsVisible);
+        (ReferenceEquals(browser, ModelWebView) ? _modelLoading || NeedsBrowserView(ModelView) :
+         ReferenceEquals(browser, SpreadsheetWebView) ? _spreadsheetLoading || NeedsBrowserView(SpreadsheetView) :
+         _pdfLoading || NeedsBrowserView(PdfView));
 
     private void QueueBrowserResourceUpdate()
     {
@@ -136,7 +138,7 @@ public partial class MainWindow
         var environment = core.Environment;
         if (!ReferenceEquals(_budgetEnvironment, environment))
         {
-            if (_budgetEnvironment is not null) _budgetEnvironment.ProcessInfosChanged -= BrowserProcessesChanged;
+            DetachBudgetEnvironment();
             _budgetEnvironment = environment;
             environment.ProcessInfosChanged += BrowserProcessesChanged;
         }

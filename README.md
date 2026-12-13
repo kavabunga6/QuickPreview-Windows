@@ -85,12 +85,24 @@ The [screenshot generator](tests/GithubScreenshots/README.md) recreates the file
 
 ## Keyboard shortcuts
 
+Select two supported raster images in Explorer and press **Space** to compare them. Zoom and drag move both images together. In side-by-side mode the first image is the target of Open and Copy. Switch to B to act on the second image.
+
+The viewer shortcuts below apply when the preview has keyboard focus. Explorer keeps its own selection and navigation keys while it has focus.
+
 | Shortcut | Action |
 | --- | --- |
 | <kbd>Space</kbd> | Open or close preview |
 | <kbd>↑</kbd> / <kbd>↓</kbd> / <kbd>←</kbd> / <kbd>→</kbd> | Follow Explorer selection; previous/next item when the preview has focus |
-| <kbd>Esc</kbd> | Close preview |
-| <kbd>Enter</kbd> | Open the current file |
+| <kbd>Esc</kbd> | Close search first, then the preview |
+| <kbd>Enter</kbd> | Use the focused control or preview a selected file inside a folder. Otherwise open the displayed file |
+| <kbd>Backspace</kbd> | Return from a nested file to its row in the folder |
+| <kbd>Ctrl</kbd>+<kbd>F</kbd> | Find text or filter CSV/TSV rows, folder names and archive entries |
+| <kbd>F3</kbd> / <kbd>Shift</kbd>+<kbd>F3</kbd> | Next / previous match |
+| <kbd>Ctrl</kbd>+<kbd>C</kbd> | Copy selected text or the displayed bitmap at preview resolution |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd> | Copy the full path of the displayed file |
+| <kbd>1</kbd> / <kbd>2</kbd> / <kbd>3</kbd> | Show A, B or both images |
+| <kbd>Ctrl</kbd>+<kbd>P</kbd> | Pin the current preview or resume following Explorer |
+| <kbd>F5</kbd> | Reload after saving. Keep text scroll position, image zoom and pan, or 3D camera |
 | <kbd>+</kbd> / <kbd>−</kbd> | Zoom an image in or out |
 | <kbd>Ctrl</kbd>+<kbd>0</kbd> | Fit an image to the preview window |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd> | Show the current file in Explorer |
@@ -105,7 +117,7 @@ The installer adds QuickPreview to the Start menu and Windows Installed Apps. It
 
 ### New in 1.3.13
 
-Adds a resource-limited Rust module for images, document/archive/spreadsheet parsing, technical inspection and 3D preflight, with existing renderers retained where needed. Photos replace each other directly without animation or a blank intermediate frame, fit immediately and use an adaptive window size. Two recent rendered images or drawings remain cached for fast reopening. Timing diagnostics are available only in the [Debug build](docs/DEBUG_PREVIEW.md). See the [changelog](CHANGELOG.md), [backend boundaries and measurements](docs/RUST_BACKEND.md), and [supported formats and limitations](SUPPORTED_FORMATS.md).
+Adds a resource-limited Rust module for images, document/archive/spreadsheet parsing, technical inspection and 3D preflight, with existing renderers retained where needed. Photos replace each other directly without animation or a blank intermediate frame, fit immediately and use an adaptive window size. Recent rendered images and drawings remain cached for fast reopening. Timing diagnostics are available only in the [Debug build](docs/DEBUG_PREVIEW.md). See the [changelog](CHANGELOG.md), [backend boundaries and measurements](docs/RUST_BACKEND.md), and [supported formats and limitations](SUPPORTED_FORMATS.md).
 
 ## Settings and startup
 
@@ -135,6 +147,8 @@ See the [backend boundaries and measurements](docs/RUST_BACKEND.md) and
 
 ## Notes
 
+- The in-memory rendered cache holds up to three recent results within 128 MiB of bitmap data. The separate parsed-data cache has a 16 MiB budget. These budgets exclude live views and WebView2. Both caches clear under memory pressure or after three minutes with the preview closed.
+
 - Available video formats depend on media codecs installed in Windows.
 - Interactive PDF preview uses the Microsoft Edge WebView2 Runtime. If it is unavailable, the Windows PDF renderer displays pages with previous/next page controls.
 - Rounded window edges use a transparent WPF frame with an opaque interior. PDF, 3D and spreadsheet previews use WebView2 composition controls; native DWM shadows are not guaranteed.
@@ -143,12 +157,16 @@ See the [backend boundaries and measurements](docs/RUST_BACKEND.md) and
 - Spreadsheet number formats include scaled units, custom zero sections, percentages, dates and elapsed times. Unsupported or invalid formats fall back to the saved value.
 - Archive listings are limited to 1,000 entries and a bounded reading time. Archives with encrypted filenames need to be opened in an archive application to enter a password.
 - 3D preview uses locally bundled browser/WASM libraries and the installed WebView2 Runtime; no CAD application or runtime Node.js installation is required. DWG/DXF show supported 2D model-space entities rather than complete AutoCAD layouts/solids.
-- Image, Windows thumbnail and drawing decoding runs in a separate process with memory/time limits. Ordinary raster images accept up to 64 megapixels and 32,768 pixels per side; the displayed bitmap is limited to 16 megapixels and 16,384 pixels per side. A status message identifies reduced previews. Very large or unsupported files can still be opened with the normal **Open** action.
-- Folder previews show a scrollable, virtualized list of up to 4,096 naturally sorted top-level entries within a time budget, with directories first. Only names, types and sizes are read; scripts and shortcuts are not opened, and Shell thumbnails are not loaded. Slow or unavailable filesystem reads do not block the UI.
+- Raster decoders, drawing workers, Windows thumbnails and music artwork run in child processes with time and memory limits. The thumbnail worker requests 900 px for file previews and 512 px for audio covers, without falling back to an icon. Playback starts independently of artwork. A worker job limits resources and is not a security sandbox. WPF, system media playback and WebView2 use their own rendering paths. Ordinary raster images accept up to 64 megapixels and 32,768 pixels per side; the displayed bitmap is limited to 16 megapixels and 16,384 pixels per side. A status message identifies reduced previews. Very large or unsupported files can still be opened with the normal **Open** action.
+- Folder previews show a scrollable, virtualized list of up to 4,096 naturally sorted top-level entries within a time budget, with directories first. Listing reads metadata only. Select an ordinary file and press **Enter** or double-click to preview it in place. Nested browsing skips directories, shortcuts and reparse points. Slow or unavailable filesystem reads do not block the UI.
 - XML parsing forbids DTDs and nesting beyond 128 levels. Plain XML remains readable as raw text when formatting fails; documents that require unsafe XML are refused.
 - Third-party license texts and 3D module provenance ship with the installation.
 
 ## Русский
+
+[Что изменилось после ревью 1.3.13 и как проверить в фоне](docs/REVIEW_1.3.13_RU.md)
+
+Выделите две фотографии и нажмите **Пробел** для сравнения. В окне просмотра клавиши **1 / 2 / 3** показывают первое фото, второе или оба рядом. **Ctrl+F** открывает поиск или фильтр, **Ctrl+C** копирует выделенный текст или изображение, **Ctrl+Shift+C** копирует путь. **Ctrl+P** закрепляет просмотр, **F5** обновляет файл после сохранения. В списке папки **Enter** показывает выбранный файл, **Backspace** возвращает к прежней строке.
 
 QuickPreview — открытый просмотрщик файлов для Windows в стиле Quick Look на macOS. Выделите файл в Проводнике или на рабочем столе и нажмите <kbd>Space</kbd>: приложение покажет фото, видео, музыку, текст, PDF, содержимое архивов, документы Office и содержимое папок. Стрелки переключают выделение в текущем порядке Проводника, а предпросмотр следует за ним.
 

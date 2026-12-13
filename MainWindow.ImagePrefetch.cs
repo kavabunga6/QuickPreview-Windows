@@ -39,6 +39,7 @@ public partial class MainWindow
             StateChanged += (_, _) => { if (WindowState == WindowState.Minimized) CancelImagePrefetch(); };
             Closed += (_, _) => CancelImagePrefetch();
         }
+        if (!IsFollowingSelection) return;
         var previous = _prefetchLastPath;
         _prefetchLastPath = path;
         if (previous is null || string.Equals(previous, path, StringComparison.OrdinalIgnoreCase) ||
@@ -69,7 +70,7 @@ public partial class MainWindow
                 Environment.TickCount64 - _prefetchSnapshotAt > 5000)
             {
                 var paths = await FolderPreviewService.RunBoundedAsync<string[]?>(workerToken =>
-                    ReadPrefetchPaths(directory, workerToken), null, token, waitBudget: TimeSpan.FromMilliseconds(100));
+                    ReadPrefetchPaths(directory, workerToken), null, token, waitBudget: TimeSpan.FromMilliseconds(100), path: directory, directory: true);
                 token.ThrowIfCancellationRequested();
                 if (!CanPrefetch(current) || paths is null) return;
                 if (!string.Equals(directory, _prefetchDirectory, StringComparison.OrdinalIgnoreCase)) _prefetchStride = null;
@@ -106,7 +107,7 @@ public partial class MainWindow
         }
     }
 
-    private bool CanPrefetch(string current) => IsVisible && WindowState != WindowState.Minimized &&
+    private bool CanPrefetch(string current) => IsFollowingSelection && IsVisible && WindowState != WindowState.Minimized &&
         !_sourceSelected && ImageView.IsVisible && !_previewLoading &&
         string.Equals(_currentPath, current, StringComparison.OrdinalIgnoreCase);
 

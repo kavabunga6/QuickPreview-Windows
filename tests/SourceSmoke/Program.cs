@@ -80,6 +80,38 @@ try
     Check(await SourcePreviewService.CanShowAsync(fcstd) && (await SourcePreviewService.LoadAsync(fcstd)).Text.Contains("  Исходник  "), "FCStd document XML preserved");
     Check(!await SourcePreviewService.CanShowAsync(Zip("missing.3mf", "other.xml", "<other/>")), "3MF missing model part hides source");
     Check(!await SourcePreviewService.CanShowAsync(Write("broken.svgz", Encoding.ASCII.GetBytes("not gzip"))), "Malformed SVGZ hides source without throwing");
+    var forged = File.ReadAllBytes(threeMf);
+    BitConverter.GetBytes((ushort)20_001).CopyTo(forged, forged.Length - 14);
+    BitConverter.GetBytes((ushort)20_001).CopyTo(forged, forged.Length - 12);
+    var enormous = Write("oversized.3mf", forged);
+    Check(!await SourcePreviewService.CanShowAsync(enormous), "Reject oversized ZIP directory at the bounded probe");
+    await Expect<NotSupportedException>(() => SourcePreviewService.LoadAsync(enormous), "Reject directory count before ZipArchive allocation");
+    using (var stream = File.OpenRead(threeMf))
+    {
+        stream.Position = 4;
+        ZipDirectoryGuard.Check(stream, 1);
+        Check(stream.Position == 4, "ZIP check restores original stream position");
+    }
+    using (var blocked = new ManualResetEventSlim())
+    using (var entered = new ManualResetEventSlim())
+    {
+        var probe = FolderPreviewService.RunBoundedAsync(ct =>
+        {
+            entered.Set();
+            blocked.Wait(TimeSpan.FromSeconds(4));
+            return 1;
+        }, -1, CancellationToken.None, TimeSpan.FromMilliseconds(150), path: step, auxiliary: true);
+        try
+        {
+            Check(entered.Wait(TimeSpan.FromSeconds(1)) && await probe == -1, "Timeout releases caller with blocked source IO");
+            Check((await FolderPreviewService.ReadPathInfoAsync(step, CancellationToken.None))?.Exists == true,
+                "Primary preview metadata remains independent of the blocked probe");
+            using var timeout = new CancellationTokenSource(100);
+            await Expect<OperationCanceledException>(() => SourcePreviewService.CanShowAsync(step, timeout.Token),
+                "A blocked probe retains its slot after timeout; queued probe can be cancelled");
+        }
+        finally { blocked.Set(); }
+    }
     var large = Write("large.obj", Encoding.ASCII.GetBytes(new string(' ', 2 * 1024 * 1024 + 500) + "tail"));
     var capped = await SourcePreviewService.LoadAsync(large);
     Check(capped.IsTruncated && capped.Text.Length == 2 * 1024 * 1024 && capped.Summary.Contains("2 МБ"), "Plain source capped at 2 MiB without appended content");

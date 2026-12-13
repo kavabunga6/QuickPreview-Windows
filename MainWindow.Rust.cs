@@ -59,17 +59,8 @@ public partial class MainWindow
             if (payload is null) return false;
             var archive = payload.RootElement.Deserialize<ArchivePreviewResult>(RustPreviewBackend.JsonOptions)
                 ?? throw new InvalidDataException("Некорректные данные архива.");
-            if (archive.Entries.Count > 1000) throw new InvalidDataException("Превышен бюджет списка архива.");
             token.ThrowIfCancellationRequested();
-            ArchiveSummaryText.Text = archive.Error ?? archive.Summary;
-            ArchiveEntriesList.ItemsSource = archive.Entries.Select(entry => new
-            {
-                Name = (entry.IsDirectory ? "📁  " : "") + entry.Path + (entry.IsEncrypted ? "  🔒" : ""),
-                Size = entry.IsDirectory ? "—" : entry.Size is { } length ? FormatFileSize(length) : "—",
-                Modified = entry.Modified?.ToString("g") ?? "—"
-            }).ToArray();
-            FileMetaText.Text += "  •  содержимое архива";
-            ShowOnly(ArchiveView);
+            ShowArchiveContent(archive);
             return true;
         }
         if (TabularPreviewService.Supports(path))
@@ -78,17 +69,8 @@ public partial class MainWindow
             if (payload is null) return false;
             var table = payload.RootElement.Deserialize<TabularPreviewResult>(RustPreviewBackend.JsonOptions)
                 ?? throw new InvalidDataException("Некорректные данные таблицы.");
-            if (table.Columns.Count > 80 || table.Rows.Count > 2000) throw new InvalidDataException("Превышен бюджет таблицы.");
             token.ThrowIfCancellationRequested();
-            var columns = new GridView { AllowsColumnReorder = false };
-            for (var index = 0; index < table.Columns.Count; index++)
-                columns.Columns.Add(new GridViewColumn { Header = table.Columns[index], Width = Math.Clamp(table.Columns[index].Length * 8 + 32, 150, 300),
-                    DisplayMemberBinding = new System.Windows.Data.Binding($"[{index}]") });
-            TableRowsList.View = columns;
-            TableRowsList.ItemsSource = table.Rows;
-            TableSummaryText.Text = table.Summary;
-            FileMetaText.Text += "  •  таблица";
-            ShowOnly(TableView);
+            ShowTableContent(table);
             return true;
         }
         var textKind = OfficePreviewService.Supports(path) ? "office" : DocumentPreviewService.Supports(path) ? "document" :
@@ -102,9 +84,52 @@ public partial class MainWindow
                 ?? throw new InvalidDataException("Некорректные текстовые данные предпросмотра.");
             if (result.Text is null || result.Text.Length > 2 * 1024 * 1024) throw new InvalidDataException("Превышен бюджет текста.");
             token.ThrowIfCancellationRequested();
-            ShowTextContent(result.Text, result.Summary, textKind is "text" or "technical" || result.IsMonospaced);
+            ShowTextContent(result.Text, result.Summary, textKind is "text" or "technical" || result.IsMonospaced, result.IsTruncated);
             return true;
         }
+    }
+
+    private static string PreviewSummary(string summary, bool isTruncated) =>
+        !isTruncated || summary.Contains("показаны первые", StringComparison.OrdinalIgnoreCase) ||
+        summary.Contains("показано первых", StringComparison.OrdinalIgnoreCase) ||
+        summary.Contains("показана часть", StringComparison.OrdinalIgnoreCase)
+            ? summary : "Показана часть содержимого · " + summary;
+
+    internal sealed record ArchiveRow(string Name, string Size, string Modified);
+
+    private void ShowArchiveContent(ArchivePreviewResult archive)
+    {
+        if (archive.Entries.Count > 1000)
+            throw new InvalidDataException("Превышен бюджет списка архива.");
+        ArchiveSummaryText.Text = PreviewSummary(archive.Error ?? archive.Summary, archive.IsTruncated);
+        ArchiveEntriesList.ItemsSource = archive.Entries.Select(entry => new ArchiveRow(
+            (entry.IsDirectory ? "📁  " : "") + entry.Path + (entry.IsEncrypted ? "  🔒" : ""),
+            !entry.IsDirectory && entry.Size is { } length ? FormatFileSize(length) : "—",
+            entry.Modified?.ToString("g") ?? "—")).ToArray();
+        FileMetaText.Text += "  •  содержимое архива";
+        ShowOnly(ArchiveView);
+    }
+
+    private void ShowTableContent(TabularPreviewResult table)
+    {
+        if (table.Columns.Count > 80 || table.Rows.Count > 2000 ||
+            table.Rows.Any(row => row.Length != table.Columns.Count))
+            throw new InvalidDataException("Некорректный размер таблицы.");
+        var columns = new GridView { AllowsColumnReorder = false };
+        for (var index = 0; index < table.Columns.Count; index++)
+        {
+            columns.Columns.Add(new GridViewColumn
+            {
+                Header = table.Columns[index],
+                Width = Math.Clamp(table.Columns[index].Length * 8 + 32, 150, 300),
+                DisplayMemberBinding = new System.Windows.Data.Binding($"[{index}]")
+            });
+        }
+        TableRowsList.View = columns;
+        TableRowsList.ItemsSource = table.Rows;
+        TableSummaryText.Text = PreviewSummary(table.Summary, table.IsTruncated);
+        FileMetaText.Text += "  •  таблица";
+        ShowOnly(TableView);
     }
 
     private static SpreadsheetWorkbook ReadRustWorkbook(JsonElement root, CancellationToken token)

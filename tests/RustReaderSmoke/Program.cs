@@ -51,6 +51,9 @@ internal static class Program
         Check(longText.GetProperty("IsTruncated").GetBoolean() && longText.GetProperty("Text").GetString()!.Length <= 2 * 1024 * 1024, "Text payload is bounded and marked truncated.");
         var csv = await Load("table", WriteText("quoted.csv", "Name;Note;Count\r\n\"Деталь;A\";\"line one\nline two\";3\r\n\"quote \"\"safe\"\"\";x;4"));
         Check(csv.GetProperty("Columns").GetArrayLength() == 3 && csv.GetProperty("Rows")[0][0].GetString() == "Деталь;A" && csv.GetProperty("Rows")[0][1].GetString()!.Contains('\n'), "CSV quotes, delimiters and embedded newlines retain a real grid.");
+        var wide = await Load("table", WriteText("wide.csv", string.Join(",", Enumerable.Range(1, 51))));
+        Check(wide.GetProperty("IsTruncated").GetBoolean() && wide.GetProperty("Columns").GetArrayLength() == 50,
+            "CSV marks an omitted final field even with no trailing newline.");
         var tsv = await Load("table", WriteText("example.tsv", "key\tvalue\nserver\tlocalhost"));
         Check(tsv.GetProperty("Rows")[0][1].GetString() == "localhost", "TSV uses tab columns.");
 
@@ -90,6 +93,17 @@ internal static class Program
         });
         var office = await Load("office", docx);
         Check(office.GetProperty("Text").GetString()!.Contains("Привет мир\t<script>") && office.GetProperty("Text").GetString()!.Contains("Ячейка"), "DOCX resolves package relationships, run boundaries and tables.");
+        foreach (var length in new[] { 499_999, 500_000 })
+        foreach (var extra in new[] { false, true })
+        {
+            var boundary = await Load("office", Package($"boundary-{length}-{extra}.docx", new()
+            {
+                ["word/document.xml"] = "<document><p><t>" + new string('я', length) + "</t></p>" +
+                    (extra ? "<p><t>more</t></p>" : "") + "</document>"
+            }));
+            Check(boundary.GetProperty("IsTruncated").GetBoolean() == extra && boundary.GetProperty("Text").GetString()!.Length == length,
+                $"Word exact boundary {length}, extra paragraph {extra}: separate truncation flag and bounded content.");
+        }
         var pptx = Package("ordered.pptx", new()
         {
             ["ppt/presentation.xml"] = "<p:presentation xmlns:p='p' xmlns:r='http://schemas.openxmlformats.org/officeDocument/2006/relationships'><p:sldIdLst><p:sldId id='257' r:id='second'/><p:sldId id='256' r:id='first'/></p:sldIdLst></p:presentation>",
@@ -148,8 +162,28 @@ internal static class Program
             ["EPUB/package.opf"] = "<package><metadata><title>Test book</title><creator>Test author</creator></metadata><manifest><item id='one' href='one.xhtml' media-type='application/xhtml+xml'/><item id='remote' href='https://example.invalid/never-load.xhtml' media-type='application/xhtml+xml'/><item id='two' href='two.xhtml' media-type='application/xhtml+xml'/></manifest><spine><itemref idref='two'/><itemref idref='remote'/><itemref idref='one'/></spine></package>",
             ["EPUB/one.xhtml"] = "<html><body><p>Chapter one</p></body></html>", ["EPUB/two.xhtml"] = "<html><body><p>Chapter two</p></body></html>"
         });
-        var bookText = (await Load("document", epub)).GetProperty("Text").GetString()!;
+        var book = await Load("document", epub);
+        var bookText = book.GetProperty("Text").GetString()!;
+        Check(book.GetProperty("IsTruncated").GetBoolean(), "EPUB mandatory remote chapter makes the preview partial.");
         Check(bookText.IndexOf("Chapter two", StringComparison.Ordinal) < bookText.IndexOf("Chapter one", StringComparison.Ordinal) && bookText.Contains("Test author"), "EPUB follows local spine order, keeps metadata and skips remote chapters.");
+        foreach (var required in new[] { false, true })
+        {
+            var chapters = await Load("document", Package($"encoded-{required}.epub", new()
+            {
+                ["META-INF/container.xml"] = "<container><rootfile full-path='EPUB/book.opf'/></container>",
+                ["EPUB/book.opf"] = "<package><manifest><item id='ok' href='Chapter%201.xhtml#title' media-type='application/xhtml+xml'/>" +
+                    "<item id='bad' href='%2e%2e/off.xhtml' media-type='text/html'/></manifest>" +
+                    $"<spine><itemref idref='ok'/><itemref idref='bad' linear='{(required ? "yes" : "no")}'/></spine></package>",
+                ["EPUB/Chapter 1.xhtml"] = "<p>Encoded name</p>", ["off.xhtml"] = "<p>Unexpected</p>"
+            }));
+            var body = chapters.GetProperty("Text").GetString()!;
+            Check(chapters.GetProperty("IsTruncated").GetBoolean() == required && body.Contains("Encoded name") && !body.Contains("Unexpected"),
+                "EPUB decodes spaces, rejects encoded traversal, and distinguishes optional chapters.");
+        }
+        await Failure("document", WriteText("polish.rtf", @"{\rtf1\ansi\ansicpg1250 Za\'bf\'f3\'b3\'e6}"), unsupported: true);
+        await Failure("document", WriteText("shiftjis.rtf", @"{\rtf1\ansi\ansicpg932 \'82\'a0}"), unsupported: true);
+        var cyrillic = await Load("document", WriteText("cyrillic.rtf", @"{\rtf1\ansi\ansicpg1251 \'cf\'f0\'e8\'e2\'e5\'f2}"));
+        Check(cyrillic.GetProperty("Text").GetString() == "Привет", "RTF retains its supported 1251 path.");
         var rtf = await Load("document", WriteText("example.rtf", "{\\rtf1\\ansi Normal {\\b bold}\\par \\u1044?\\u1072? {\\*\\generator secret;} {\\pict should-not-show}}"));
         Check(rtf.GetProperty("Text").GetString()!.Contains("Normal bold") && rtf.GetProperty("Text").GetString()!.Contains("Да") && !rtf.GetProperty("Text").GetString()!.Contains("should-not-show"), "RTF parses Unicode and skips embedded objects and metadata groups.");
         document = await Load("document", WriteText("event.ics", "BEGIN:VCALENDAR\nBEGIN:VEVENT\nSUMMARY:Инженерный обзор\nDTSTART:20261209T120000\nDESCRIPTION:line one\\nline two\nEND:VEVENT\nEND:VCALENDAR"));

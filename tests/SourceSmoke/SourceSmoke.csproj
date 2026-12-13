@@ -5,6 +5,8 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../SourcePreviewService.cs" Link="SourcePreviewService.cs" />
+    <Compile Include="../../ZipDirectoryGuard.cs" Link="ZipDirectoryGuard.cs" />
+    <Compile Include="../../FolderPreviewService.cs" Link="FolderPreviewService.cs" />
     <Compile Include="../../FormatCatalog.cs" Link="FormatCatalog.cs" />
     <PackageReference Include="System.Text.Encoding.CodePages" Version="8.0.0" />
   </ItemGroup>

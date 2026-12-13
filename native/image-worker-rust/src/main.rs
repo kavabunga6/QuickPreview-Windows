@@ -49,6 +49,19 @@ pub(crate) fn write_payload<T: serde::Serialize>(directory: &Path, payload: &T) 
     Ok(())
 }
 
+// Only failures to activate the Windows runtime allow an alternative PDF
+// renderer. An unreadable file, access denial or a limit is never retried.
+fn infrastructure_failure(code: u32) -> bool {
+    matches!(
+        code,
+        0x8004_0154 // REGDB_E_CLASSNOTREG
+        | 0x8004_01f0 // CO_E_NOTINITIALIZED
+        | 0x8007_007e // HRESULT_FROM_WIN32(ERROR_MOD_NOT_FOUND)
+        | 0x8007_007f // HRESULT_FROM_WIN32(ERROR_PROC_NOT_FOUND)
+        | 0x8001_0106 // RPC_E_CHANGED_MODE
+    )
+}
+
 fn main() -> ExitCode {
     let arguments: Vec<_> = env::args_os().skip(1).collect();
     if arguments.len() == 1 && arguments[0] == "--capabilities" {
@@ -88,6 +101,8 @@ fn main() -> ExitCode {
             "Этот обработчик ещё не поддерживается Rust-модулем.",
         )),
     };
+    let infrastructure = matches!(&result, Err(WorkerError::Windows(error))
+        if infrastructure_failure(error.code().0 as u32));
     let (success, summary, error, unsupported) = match result {
         Ok(summary) => (true, summary, None, false),
         Err(WorkerError::Invalid(message)) => {
@@ -100,17 +115,39 @@ fn main() -> ExitCode {
             let _ = error.kind();
             (false, String::new(), Some(GENERIC_ERROR.to_owned()), false)
         }
-        Err(WorkerError::Windows(error)) => {
-            let _ = error.code();
+        Err(WorkerError::Windows(_)) => {
             (false, String::new(), Some(GENERIC_ERROR.to_owned()), false)
         }
     };
-    let response = serde_json::json!({"Success":success,"Summary":summary,"Error":error,"Unsupported":unsupported,"ProtocolVersion":1,"Kind":kind});
+    let response = serde_json::json!({
+        "Success": success, "Summary": summary, "Error": error, "Unsupported": unsupported,
+        "InfrastructureFailure": infrastructure, "ProtocolVersion": 1, "Kind": kind
+    });
     match File::create(directory.join("result.json"))
         .and_then(|mut output| output.write_all(response.to_string().as_bytes()))
     {
         Ok(()) if success => ExitCode::SUCCESS,
         Ok(()) => ExitCode::from(1),
         Err(_) => ExitCode::from(2),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn only_activation_failures_are_recoverable() {
+        for code in [0x8004_0154, 0x8004_01f0, 0x8007_007e, 0x8001_0106] {
+            assert!(super::infrastructure_failure(code));
+        }
+        // Access denied, out of memory, file not found, invalid data, unknown.
+        for code in [
+            0x8007_0005,
+            0x8007_000e,
+            0x8007_0002,
+            0x8007_000d,
+            0x8000_4005,
+        ] {
+            assert!(!super::infrastructure_failure(code));
+        }
     }
 }

@@ -12,7 +12,11 @@ public partial class MainWindow
     private ExplorerOriginIdentity? _monitoredOrigin;
     private IntPtr _originLifetimeHook;
     private OriginLifetimeEventProc? _originLifetimeCallback;
-    private readonly List<OriginLifetimeEventProc> _retainedOriginLifetimeCallbacks = new();
+    // A failed hook must survive window disposal. Each installing thread
+    // retries its own handle. While pending the timer tracks the current tab.
+    [ThreadStatic] private static ExplorerHookRetry? _failedOriginHook;
+    private static ExplorerHookRetry OriginHooks =>
+        _failedOriginHook ??= new ExplorerHookRetry(UnhookOriginLifetimeWinEvent);
     private bool _originLifetimeMonitoringStopped;
     private bool _originLifetimeCloseQueued;
 
@@ -25,6 +29,8 @@ public partial class MainWindow
             Interval = TimeSpan.FromMilliseconds(500)
         };
         _originLifetimeTimer.Tick += CheckMonitoredOriginLifetime;
+        PreviewKeyUp += OnNavigationReleased;
+        Deactivated += ClearNavigationQueue;
         IsVisibleChanged += OriginLifetimeVisibilityChanged;
         ExplorerSelectionService.OriginIdentityChanged += OriginLifetimeIdentityChanged;
     }
@@ -33,16 +39,27 @@ public partial class MainWindow
     {
         if (_originLifetimeMonitoringStopped) return;
         _originLifetimeMonitoringStopped = true;
+        PreviewKeyUp -= OnNavigationReleased;
+        Deactivated -= ClearNavigationQueue;
         ExplorerSelectionService.OriginIdentityChanged -= OriginLifetimeIdentityChanged;
         IsVisibleChanged -= OriginLifetimeVisibilityChanged;
         _originLifetimeTimer?.Stop();
         if (_originLifetimeTimer is not null)
             _originLifetimeTimer.Tick -= CheckMonitoredOriginLifetime;
         DetachOriginLifetimeHook();
+        RetryFailedOriginHook();
     }
 
-    private void OriginLifetimeVisibilityChanged(object sender, DependencyPropertyChangedEventArgs e) =>
+    private void ClearNavigationQueue(object? sender, EventArgs e) => _navigationQueue.Clear();
+
+    private void OriginLifetimeVisibilityChanged(object sender, DependencyPropertyChangedEventArgs e)
+    {
+        if (!IsVisible) _navigationQueue.Clear();
+#if DEBUG
+        else PeakNavigationQueueDepth = 0;
+#endif
         RefreshOriginLifetimeMonitoring();
+    }
 
     private void OriginLifetimeIdentityChanged()
     {
@@ -66,34 +83,50 @@ public partial class MainWindow
         DetachOriginLifetimeHook();
         _monitoredOrigin = identity;
         _originLifetimeCloseQueued = false;
-        if (identity is null) return;
+        if (identity is null && !OriginHooks.Pending) return;
 
-        // Each delegate captures its binding. A callback queued before unhooking
-        // cannot close a later preview, including one using a recycled HWND.
-        _originLifetimeCallback = (hook, eventType, window, objectId, childId, eventThread, eventTime) =>
-            OriginLifetimeWindowDestroyed(identity, eventType, window, objectId, childId, eventThread, eventTime);
-        _originLifetimeHook = SetOriginLifetimeWinEventHook(OriginDestroyEvent, OriginDestroyEvent,
-            IntPtr.Zero, _originLifetimeCallback, identity.ProcessId, 0, 0x0002);
+        if (identity is not null && !OriginHooks.Pending) AttachOriginLifetimeHook(identity);
         _originLifetimeTimer?.Start();
         CheckMonitoredOriginLifetime(this, EventArgs.Empty);
     }
 
+    private void AttachOriginLifetimeHook(ExplorerOriginIdentity identity)
+    {
+        // Each delegate captures its binding. A queued callback can never close
+        // a later preview even when its original HWND has been reused.
+        var target = new WeakReference<MainWindow>(this);
+        _originLifetimeCallback = (hook, eventType, window, objectId, childId, eventThread, eventTime) =>
+        {
+            if (target.TryGetTarget(out var owner))
+                owner.OriginLifetimeWindowDestroyed(identity, eventType, window, objectId, childId, eventThread, eventTime);
+        };
+        _originLifetimeHook = SetOriginLifetimeWinEventHook(OriginDestroyEvent, OriginDestroyEvent,
+            IntPtr.Zero, _originLifetimeCallback, identity.ProcessId, 0, 0x0002);
+    }
+
     private void DetachOriginLifetimeHook()
     {
-        if (_originLifetimeHook != IntPtr.Zero)
-        {
-            // Keep the delegate alive if Windows could not remove the hook.
-            // Its captured binding still makes all subsequent callbacks harmless.
-            if (!UnhookOriginLifetimeWinEvent(_originLifetimeHook) && _originLifetimeCallback is not null)
-                _retainedOriginLifetimeCallbacks.Add(_originLifetimeCallback);
-            _originLifetimeHook = IntPtr.Zero;
-        }
+        Dispatcher.VerifyAccess();
+        if (_originLifetimeHook != IntPtr.Zero && _originLifetimeCallback is not null &&
+            !OriginHooks.Remove(_originLifetimeHook, _originLifetimeCallback))
+            Debug.WriteLine($"QuickPreview origin hook removal failed: {OriginHooks.Error}");
+        _originLifetimeHook = IntPtr.Zero;
         _originLifetimeCallback = null;
         _monitoredOrigin = null;
     }
 
+    private void RetryFailedOriginHook()
+    {
+        Dispatcher.VerifyAccess();
+        if (!OriginHooks.Retry()) return;
+        if (!_originLifetimeMonitoringStopped && _monitoredOrigin is { } current && _originLifetimeHook == IntPtr.Zero)
+            AttachOriginLifetimeHook(current);
+        if (_monitoredOrigin is null) _originLifetimeTimer?.Stop();
+    }
+
     private void CheckMonitoredOriginLifetime(object? sender, EventArgs e)
     {
+        RetryFailedOriginHook();
         if (_originLifetimeMonitoringStopped || !IsVisible || _monitoredOrigin is not { } identity)
             return;
         // Native HWND identity checks also cover missed events and hook failure.
@@ -160,7 +193,7 @@ public partial class MainWindow
     private static extern IntPtr SetOriginLifetimeWinEventHook(uint eventMin, uint eventMax, IntPtr module,
         OriginLifetimeEventProc callback, uint processId, uint threadId, uint flags);
 
-    [DllImport("user32.dll", EntryPoint = "UnhookWinEvent")]
+    [DllImport("user32.dll", EntryPoint = "UnhookWinEvent", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool UnhookOriginLifetimeWinEvent(IntPtr hook);
 }

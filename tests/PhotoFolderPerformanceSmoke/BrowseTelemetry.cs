@@ -54,7 +54,7 @@ internal sealed class BrowseTelemetry : IDisposable
                 simultaneousChildren += resident;
             }
             _childPeak = Math.Max(_childPeak, simultaneousChildren);
-            try { await Task.Delay(5, _stop.Token).ConfigureAwait(false); }
+            try { await Task.Delay(50, _stop.Token).ConfigureAwait(false); }
             catch (OperationCanceledException) { }
         }
     }
@@ -82,7 +82,7 @@ internal sealed class BrowseTelemetry : IDisposable
             HostSampledPeakWorkingSetMiB = _hostPeak / 1048576d,
             WorkersSampledPeakWorkingSetMiB = _childPeak / 1048576d,
             MemorySamples = _memorySamples,
-            Scope = "5ms sampled RSS; short workers may be missed. Worker CPU uses retained process handles. Host includes monitor overhead. Explorer CPU includes all windows in its process. CPU accounting is quantized; no cold OS-cache claim."
+            Scope = "50ms sampled RSS; short workers may be missed. Worker CPU uses retained process handles. Host includes monitor overhead. Explorer CPU includes all windows in its process. CPU accounting is quantized; no cold OS-cache claim."
         };
     }
 

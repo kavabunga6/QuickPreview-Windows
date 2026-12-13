@@ -2,7 +2,7 @@
 
 The comparison also accepts `--dwell-ms 30` (rapid browsing) or `--dwell-ms 450`
 (a pause after each ready frame, allowing bounded idle prefetch). Apply the same
-value and file count to both implementations. Test-only 5 ms telemetry reports
+value and file count to both implementations. Test-only 50 ms telemetry reports
 host/observed-worker CPU and sampled working sets; it matches the supplied
 worker's exact path. Use a uniquely named worker copy. RSS sampling can miss
 short peaks; host CPU includes monitor cost. Explorer CPU covers its entire

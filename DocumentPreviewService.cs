@@ -47,11 +47,7 @@ internal static class DocumentPreviewService
             case ".msg": summary = ReadMsg(path, output, token); break;
             case ".epub": summary = ReadEpub(path, output, token); break;
             case ".rtf":
-                var rtf = ReadText(path, MaxSmallFileBytes);
-                if (!rtf.TrimStart().StartsWith("{\\rtf", StringComparison.Ordinal))
-                    throw new InvalidDataException("Файл не содержит документ RTF.");
-                token.ThrowIfCancellationRequested();
-                output.Append(HtmlToText(RtfPipe.Rtf.ToHtml(rtf), token));
+                output.Append(ReadRtf(path, token));
                 summary = "RTF · текст документа";
                 break;
             case ".vcf": case ".vcard": summary = ReadCards(path, output, calendar: false); break;
@@ -60,8 +56,33 @@ internal static class DocumentPreviewService
         token.ThrowIfCancellationRequested();
         var text = output.ToString().Trim();
         if (text.Length == 0) text = "В документе нет доступного текста.";
-        if (output.Truncated) text += "\n\n… Показана часть содержимого. Откройте файл для просмотра целиком.";
         return new DocumentPreviewResult(Path.GetFileName(path), text, summary, output.Truncated);
+    }
+
+    private static string ReadRtf(string path, CancellationToken token)
+    {
+        // Keep a bounded byte snapshot. RtfPipe needs the original byte runs
+        // to apply \ansicpg to both literal text and hexadecimal escapes.
+        using var stream = OpenRead(path);
+        var length = stream.Length;
+        if (length > MaxSmallFileBytes)
+            throw new NotSupportedException("Документ слишком большой для быстрого предпросмотра.");
+        var bytes = new byte[(int)length];
+        var read = 0;
+        while (read < bytes.Length)
+        {
+            token.ThrowIfCancellationRequested();
+            var n = stream.Read(bytes, read, Math.Min(64 * 1024, bytes.Length - read));
+            if (n == 0) throw new EndOfStreamException("Документ изменился во время чтения.");
+            read += n;
+        }
+        var start = bytes.AsSpan().StartsWith(Encoding.UTF8.Preamble) ? Encoding.UTF8.Preamble.Length : 0;
+        while (start < bytes.Length && char.IsWhiteSpace((char)bytes[start])) start++;
+        if (!bytes.AsSpan(start).StartsWith(Encoding.ASCII.GetBytes(@"{\rtf")))
+            throw new InvalidDataException("Файл не содержит документ RTF.");
+        token.ThrowIfCancellationRequested();
+        using var source = new MemoryStream(bytes, start, bytes.Length - start, writable: false);
+        return HtmlToText(RtfPipe.Rtf.ToHtml(source), token);
     }
 
     private static string ReadEml(string path, ContentBuilder output, CancellationToken token)
@@ -156,6 +177,8 @@ internal static class DocumentPreviewService
         var container = ReadXmlPart("META-INF/container.xml");
         var packagePath = container.Descendants().FirstOrDefault(e => e.Name.LocalName == "rootfile")?
             .Attribute("full-path")?.Value ?? throw new InvalidDataException("В EPUB отсутствует описание книги.");
+        packagePath = ResolvePackagePath(string.Empty, packagePath)
+            ?? throw new InvalidDataException("Некорректный путь к описанию книги.");
         var package = ReadXmlPart(packagePath);
         string Metadata(string name) => package.Descendants().FirstOrDefault(e => e.Name.LocalName == name)?.Value ?? string.Empty;
         output.Field("Название", Metadata("title"));
@@ -172,13 +195,15 @@ internal static class DocumentPreviewService
         foreach (var item in spine.Take(150))
         {
             token.ThrowIfCancellationRequested();
-            if (!manifest.TryGetValue((string?)item.Attribute("idref") ?? string.Empty, out var resource)) continue;
-            var type = (string?)resource.Attribute("media-type") ?? string.Empty;
-            if (type is not ("application/xhtml+xml" or "text/html")) continue;
-            var partPath = ResolvePackagePath(packagePath, (string?)resource.Attribute("href") ?? string.Empty);
-            if (partPath is null) continue;
-            var entry = zip.GetEntry(partPath);
-            if (entry is null) continue;
+            if (output.Full) { output.Truncated = true; break; }
+            if (!manifest.TryGetValue((string?)item.Attribute("idref") ?? string.Empty, out var resource) ||
+                (string?)resource.Attribute("media-type") is not ("application/xhtml+xml" or "text/html") ||
+                ResolvePackagePath(packagePath, (string?)resource.Attribute("href") ?? string.Empty) is not { } partPath ||
+                zip.GetEntry(partPath) is not { } entry)
+            {
+                output.Truncated = true;
+                continue;
+            }
             if (entry.Length > MaxSmallFileBytes || entry.Length > remaining) { output.Truncated = true; break; }
             remaining -= entry.Length;
             using var entryStream = entry.Open();
@@ -190,7 +215,6 @@ internal static class DocumentPreviewService
             output.Line(new string('─', 32));
             output.Line(HtmlToText(html, token));
             output.Line();
-            if (output.Full) break;
         }
         if (spine.Count > 150) output.Truncated = true;
         if (chapterCount == 0)
@@ -317,8 +341,9 @@ internal static class DocumentPreviewService
             }
             if (calendar && name is "DTSTART" or "DTEND" or "DUE" or "COMPLETED") value = CalendarDate(value, parameters);
             else value = UnescapeCardValue(value, structured: name is "N" or "ADR" or "ORG");
+            if (shown >= 15_000 || output.Full) { output.Truncated = true; break; }
             output.Field(label, value);
-            if (++shown > 15_000 || output.Full) { output.Truncated = true; break; }
+            shown++;
         }
         if (records == 0) throw new InvalidDataException(calendar ? "В календаре нет доступных событий." : "В файле нет доступных контактов.");
         return calendar ? $"Календарь · записей: {records}" : $"Контакты · записей: {records}";
@@ -391,11 +416,51 @@ internal static class DocumentPreviewService
     }
     private static string? ResolvePackagePath(string owner, string target)
     {
-        if (target.Length == 0 || target.Contains('\\')) return null;
-        if (!Uri.TryCreate(new Uri("https://package.invalid/" + owner), target, out var uri) ||
-            uri.Scheme != "https" || uri.Host != "package.invalid" || uri.Query.Length > 0) return null;
-        return Uri.UnescapeDataString(uri.AbsolutePath.TrimStart('/'));
+        // Treat package links as segments, never as OS paths or network URLs.
+        target = target.Split('#', 2)[0];
+        if (target.Length == 0 || target.StartsWith("//", StringComparison.Ordinal) || target.Contains('?'))
+            return null;
+        var parts = new List<string>();
+        var separator = owner.LastIndexOf('/');
+        if (separator >= 0 && !target.StartsWith('/')) parts.AddRange(owner[..separator].Split('/'));
+        foreach (var segment in target.Split('/'))
+        {
+            if (segment is "" or ".") continue;
+            if (segment == "..")
+            {
+                if (parts.Count == 0) return null;
+                parts.RemoveAt(parts.Count - 1);
+                continue;
+            }
+            var part = DecodeSegment(segment);
+            if (part is null or "." or ".." || part.Contains('/') || part.Contains('\\') ||
+                part.Contains(':') || part.Any(char.IsControl)) return null;
+            parts.Add(part);
+        }
+        return string.Join('/', parts);
     }
+    private static string? DecodeSegment(string segment)
+    {
+        if (!segment.Contains('%')) return segment;
+        // Percent-encoded groups represent UTF-8 bytes. Reject malformed
+        // escapes and invalid UTF-8 instead of matching a different entry.
+        var bytes = Encoding.UTF8.GetBytes(segment);
+        var count = 0;
+        for (var i = 0; i < bytes.Length; i++)
+        {
+            if (bytes[i] != '%') bytes[count++] = bytes[i];
+            else
+            {
+                if (i + 2 >= bytes.Length || !Uri.IsHexDigit((char)bytes[i + 1]) ||
+                    !Uri.IsHexDigit((char)bytes[i + 2])) return null;
+                bytes[count++] = (byte)((Uri.FromHex((char)bytes[i + 1]) << 4) + Uri.FromHex((char)bytes[i + 2]));
+                i += 2;
+            }
+        }
+        try { return new UTF8Encoding(false, true).GetString(bytes, 0, count); }
+        catch (DecoderFallbackException) { return null; }
+    }
+
     private static FileStream OpenRead(string path) => new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
     private static string ReadText(string path, int limit)
     {
@@ -422,7 +487,11 @@ internal static class DocumentPreviewService
             _text.Append(value.AsSpan(0, length));
             if (length < value.Length) Truncated = true;
         }
-        public void Line(string value = "") { Append(value); Append(Environment.NewLine); }
+        public void Line(string value = "")
+        {
+            Append(value);
+            if (MaxCharacters - _text.Length >= Environment.NewLine.Length) Append(Environment.NewLine);
+        }
         public void Field(string label, string? value) { if (!string.IsNullOrWhiteSpace(value)) Line(label + ": " + value); }
         public override string ToString() => _text.ToString();
     }

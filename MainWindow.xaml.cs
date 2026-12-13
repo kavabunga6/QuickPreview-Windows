@@ -37,7 +37,11 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _mediaTimer;
     private readonly MediaPlayer _audioPlayer = new();
     private readonly List<string> _navigationPaths = new();
+    // Current request can be ahead of the visible frame during a retained photo swap.
     private string? _currentPath;
+    private sealed record DisplayedFile(string Path, bool IsDirectory);
+    private DisplayedFile? _displayed;
+    private Func<ProcessStartInfo, Process?> _launch = Process.Start;
     private bool _currentPathIsDirectory;
     private int _navigationIndex = -1;
     private Slider? _activeSlider;
@@ -70,7 +74,6 @@ public partial class MainWindow : Window
     private bool _activatePreparedPreview;
     private bool _resetPreparedWindowSize;
     private bool _preparedWindowSizeSet;
-    private Func<bool>? _canPresentPreparedPreview;
     internal bool IsPreviewOpenOrPending => IsVisible || _presentationPending;
     private System.Windows.Point _imagePanStart;
     private double _imagePanHorizontalOffset;
@@ -88,35 +91,43 @@ public partial class MainWindow : Window
         VideoVolumeSlider.ValueChanged += VolumeSlider_ValueChanged;
         SyncVolumeControls();
         InitializePreviewResourcePolicy();
+        InitializePreviewTools();
         InitializeOriginLifetimeMonitoring();
     }
 
     public void ShowPreview(string path, bool activateWindow = true)
     {
-        _canPresentPreparedPreview = null;
         _navigationEpoch++;
         _ = ShowPreviewAsync(path, rebuildNavigation: true, activateWindow: activateWindow);
     }
 
-    internal Task ShowPreviewWhenReadyAsync(string path, bool activateWindow, Func<bool> canPresent)
-    {
-        _canPresentPreparedPreview = canPresent;
-        _navigationEpoch++;
-        return ShowPreviewAsync(path, rebuildNavigation: true, activateWindow: activateWindow);
-    }
-
     internal void UpdatePreviewFromExplorer(string path)
     {
-        if (string.Equals(_currentPath, path, StringComparison.OrdinalIgnoreCase)) return;
+        if (!IsFollowingSelection || (string.Equals(_currentPath, path, StringComparison.OrdinalIgnoreCase) && !IsComparingImages)) return;
         _ = ShowPreviewAsync(path, rebuildNavigation: false, activateWindow: false, preserveWindow: IsVisible);
     }
 
-    private async Task ShowPreviewAsync(string path, bool rebuildNavigation, bool activateWindow = true,
-        bool preserveWindow = false, bool preferSource = false)
+    private Task ShowPreviewAsync(string path, bool rebuildNavigation, bool activateWindow = true,
+        bool preserveWindow = false, bool preferSource = false) =>
+        LoadRequestAsync(path, rebuildNavigation, activateWindow, preserveWindow, preferSource, null,
+            confirmExplorer: preserveWindow && AwaitingExplorerConfirmation);
+
+    private async Task LoadRequestAsync(string path, bool rebuildNavigation, bool activateWindow,
+        bool preserveWindow, bool preferSource, string? comparisonPath, bool confirmExplorer = false)
     {
+        AwaitingExplorerConfirmation = confirmExplorer;
+        _preparedMedia = null;
         CancelImagePrefetch();
+        ClosePreviewSearch();
+        if (rebuildNavigation) ResetBrowsingSession();
+        ResetComparison();
+        _cacheIdleTimer.Stop();
+        TrimCachesIfNeeded();
         var retainImage = preserveWindow && IsVisible && ImageView.IsVisible &&
             PreviewImage.Source is not null && !_sourceSelected && IsOrdinaryRasterPreview(path);
+        if (!retainImage) SetDisplayed(null);
+        PinFileButton.IsEnabled = false;
+        RefreshFileButton.IsEnabled = false;
         _previewCancellation?.Cancel();
         _previewCancellation?.Dispose();
         _previewCancellation = new CancellationTokenSource();
@@ -131,7 +142,9 @@ public partial class MainWindow : Window
         _activatePreparedPreview = activateWindow;
         _resetPreparedWindowSize = !preserveWindow;
         _preparedWindowSizeSet = false;
+        _preparedBounds = null;
         DebugBeginPreview(path, token);
+        if (rebuildNavigation) RecordResourceSample("opening");
         try
         {
             var coalescePreview = ShouldCoalescePreview(path, preserveWindow);
@@ -141,10 +154,9 @@ public partial class MainWindow : Window
             if (_presentationPending)
             {
                 if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
-                // Establish the native host/DPI without showing an empty window.
-                // Images/audio may replace this size before the first visible frame.
+                // Keep the host stable until the selected file is confirmed. Repeated
+                // resizes of hidden layered windows queue native surfaces until Show.
                 Visibility = Visibility.Hidden;
-                SetDefaultWindowSize();
                 var handle = new System.Windows.Interop.WindowInteropHelper(this).EnsureHandle();
                 var source = System.Windows.Interop.HwndSource.FromHwnd(handle);
                 // EnsureHandle alone intentionally leaves RootVisual unset until
@@ -187,10 +199,9 @@ public partial class MainWindow : Window
             else PopulateHeader(path, pathInfo);
             if (rebuildNavigation && !ExplorerSelectionService.HasOriginWindow)
                 await BuildNavigationAsync(path, token);
-            await ConfigureRepresentationsAsync(path, token);
+            _sourceProbeTask = ConfigureRepresentationsAsync(path, token, preferSource);
             token.ThrowIfCancellationRequested();
             DebugAfterMetadata();
-            if (preferSource && _hasSourcePreview) PreviewTabs.SelectedIndex = 1;
             if (WindowState == WindowState.Minimized)
             {
                 _reloadAfterMinimize = path;
@@ -198,9 +209,11 @@ public partial class MainWindow : Window
                 _previewCancellation.Cancel();
                 return;
             }
-            await LoadPreviewAsync(path, pathInfo, token);
+            if (comparisonPath is null || pathInfo.IsDirectory ||
+                !await TryCompareImagesAsync(path, comparisonPath, token))
+                await LoadPreviewAsync(path, pathInfo, token);
             token.ThrowIfCancellationRequested();
-            DebugCompletePreview();
+            if (!AwaitingExplorerConfirmation) DebugCompletePreview();
             KeepAboveOriginExplorer();
         }
         catch (Exception exception)
@@ -208,22 +221,20 @@ public partial class MainWindow : Window
             if (token.IsCancellationRequested || !string.Equals(_currentPath, path, StringComparison.OrdinalIgnoreCase))
                 return;
 
-            if (exception is not OperationCanceledException)
-            {
-                ShowError($"Не удалось открыть предпросмотр.\n{exception.Message}");
-                DebugCompletePreview(failed: true);
-                KeepAboveOriginExplorer();
-            }
+            // Cancellation of *this request* was checked above. A renderer
+            // that cancels on its own (e.g. a browser crash) is a visible failure.
+            ShowError($"Не удалось открыть предпросмотр.\n{exception.Message}");
+            if (!AwaitingExplorerConfirmation) DebugCompletePreview(failed: true);
+            KeepAboveOriginExplorer();
         }
         finally
         {
-            if (_previewCancellation?.Token == token)
+            if (_previewCancellation?.Token == token && !AwaitingExplorerConfirmation)
             {
                 var unshown = _presentationPending && !IsVisible;
                 _previewLoading = false;
                 LoadingView.Opacity = 0;
                 _presentationPending = false;
-                _canPresentPreparedPreview = null;
                 if (unshown) HidePreviewWithoutRestoringOriginFocus();
             }
             QueueBrowserResourceUpdate();
@@ -243,14 +254,17 @@ public partial class MainWindow : Window
         ResetImageSizingSession();
         var restoreExplorerFocus = restoreFocus && IsVisible && ExplorerSelectionService.HasOriginWindow;
         _presentationPending = false;
+        _preparedBounds = null;
         LoadingView.Opacity = 0;
-        _canPresentPreparedPreview = null;
+        AwaitingExplorerConfirmation = false;
         _navigationEpoch++;
         ResetBrowserLoadingState();
         _previewLoading = false;
         Hide();
         RestorePreparingBrowserView();
         _previewCancellation?.Cancel();
+        _previewCancellation?.Dispose();
+        _previewCancellation = null;
         ReleasePdfDocument();
         ReleaseSpreadsheetDocument();
         ResetRepresentations();
@@ -266,6 +280,17 @@ public partial class MainWindow : Window
         ArchiveEntriesList.ItemsSource = null;
         TableRowsList.ItemsSource = null;
         _currentPath = null;
+        _currentPathIsDirectory = false;
+        SetDisplayed(null);
+        ResetComparison();
+        ResetBrowsingSession();
+        ClosePreviewSearch();
+        ResetAudioArtwork();
+        PreviewText.Clear();
+        _navigationPaths.Clear();
+        _navigationIndex = -1;
+        _cacheIdleTimer.Start();
+        RecordResourceSample("hidden");
 
         if (restoreExplorerFocus)
             ExplorerSelectionService.RestoreOriginFocus();
@@ -276,6 +301,11 @@ public partial class MainWindow : Window
     {
         if (!IsVisible)
         {
+            if (_preparedBounds is { } bounds)
+            {
+                _preparedBounds = null;
+                ApplyPreviewBounds(bounds);
+            }
             ShowActivated = activateWindow;
             Show();
         }
@@ -399,7 +429,7 @@ public partial class MainWindow : Window
         {
             var document = await DocumentPreviewService.LoadAsync(path, token);
             token.ThrowIfCancellationRequested();
-            ShowTextContent(document.Text, document.Summary, document.IsMonospaced);
+            ShowTextContent(document.Text, document.Summary, document.IsMonospaced, document.IsTruncated);
             return;
         }
         if (TabularPreviewService.Supports(path))
@@ -454,7 +484,7 @@ public partial class MainWindow : Window
 
         if (FormatCatalog.AudioExtensions.Contains(extension))
         {
-            await LoadAudioAsync(path, pathInfo.Length, token);
+            LoadAudio(path, pathInfo.Length, token);
             return;
         }
 
@@ -475,7 +505,7 @@ public partial class MainWindow : Window
         await LoadSystemPreviewAsync(path, token);
     }
 
-    private async Task LoadAudioAsync(string path, long length, CancellationToken token)
+    private void LoadAudio(string path, long length, CancellationToken token)
     {
         ResetAudioArtwork();
         ConfigureMedia(usingAudioPlayer: true, AudioPositionSlider, AudioTimeText, AudioPlayPauseButton);
@@ -488,11 +518,17 @@ public partial class MainWindow : Window
         SetAudioWindowSize();
         ShowOnly(AudioView);
         _audioPlayer.Open(new Uri(path, UriKind.Absolute));
-        _audioPlayer.Play();
-        StartMediaTimer();
+        PlayPreparedMedia(_audioPlayer.Play);
 
-        var artwork = await Task.Run(() => ShellThumbnailService.TryGetThumbnail(path, 512, thumbnailOnly: true));
-        token.ThrowIfCancellationRequested();
+        _ = LoadArtworkAsync(path, token);
+    }
+
+    private async Task LoadArtworkAsync(string path, CancellationToken token)
+    {
+        BitmapSource? artwork;
+        try { artwork = await IsolatedPreviewWorker.TryGetThumbnailAsync(path, 512, token); }
+        catch (OperationCanceledException) { return; }
+        if (token.IsCancellationRequested || !_usingAudioPlayer) return;
         if (!string.Equals(_currentPath, path, StringComparison.OrdinalIgnoreCase) || artwork is null)
             return;
 
@@ -512,8 +548,7 @@ public partial class MainWindow : Window
         SyncVolumeControls();
         ShowOnly(VideoView);
         VideoMedia.Source = new Uri(path, UriKind.Absolute);
-        VideoMedia.Play();
-        StartMediaTimer();
+        PlayPreparedMedia(VideoMedia.Play);
     }
 
     private void ConfigureMedia(bool usingAudioPlayer, Slider slider, TextBlock timeText, WpfButton playPauseButton)
@@ -523,9 +558,9 @@ public partial class MainWindow : Window
         _activeSlider = slider;
         _activeTimeText = timeText;
         _activePlayPauseButton = playPauseButton;
-        slider.Minimum = 0;
-        slider.Maximum = 1;
-        slider.Value = 0;
+        _syncingPosition = true;
+        try { slider.Minimum = 0; slider.Maximum = 1; slider.Value = 0; }
+        finally { _syncingPosition = false; }
         timeText.Text = usingAudioPlayer ? "0:00" : "0:00 / 0:00";
         playPauseButton.Content = "\uE769";
     }
@@ -588,7 +623,7 @@ public partial class MainWindow : Window
             status += " · форматированный текст ограничен";
         }
         if (length > maximumBytes)
-            text += $"\n\n—— Превью ограничено первыми {FormatFileSize(maximumBytes)} из {FormatFileSize(length)} ——";
+            status = $"показаны первые {FormatFileSize(maximumBytes)} из {FormatFileSize(length)}";
         token.ThrowIfCancellationRequested();
         return (text, status);
     }
@@ -599,8 +634,7 @@ public partial class MainWindow : Window
         try
         {
             PrepareHiddenBrowserView(PdfView);
-            _pdfInitializationTask ??= InitializePdfWebViewAsync();
-            await _pdfInitializationTask.WaitAsync(token);
+            await EnsureBrowserAsync(PdfWebView, token);
             token.ThrowIfCancellationRequested();
             ResumeBrowser(PdfWebView);
             if (!_pdfWebViewConfigured)
@@ -616,22 +650,21 @@ public partial class MainWindow : Window
             await NavigatePdfAsync(new Uri(path, UriKind.Absolute).AbsoluteUri, token);
             token.ThrowIfCancellationRequested();
             _pdfLoading = false;
-            ShowOnly(PdfView);
             FileMetaText.Text += "  •  встроенный PDF-просмотр";
+            ShowOnly(PdfView);
         }
-        catch (Exception exception) when (exception is WebView2RuntimeNotFoundException or InvalidOperationException or
-                                         COMException or DllNotFoundException or BadImageFormatException or FileNotFoundException or TimeoutException)
+        catch (Exception exception) when (IsBrowserFailure(exception))
         {
             token.ThrowIfCancellationRequested();
-            PdfWebView.CoreWebView2?.Stop();
+            StopPdfSafely();
             IPdfPreviewDocument document = await RustPdfPreview.TryOpenAsync(path, token) ??
                 (IPdfPreviewDocument)await NativePdfPreview.OpenAsync(path, token);
             token.ThrowIfCancellationRequested();
             _nativePdf = document;
             _pdfPageIndex = 0;
+            FileMetaText.Text += "  •  PDF-просмотр Windows";
             await RenderPdfPageAsync(token);
             token.ThrowIfCancellationRequested();
-            FileMetaText.Text += "  •  PDF-просмотр Windows";
         }
         finally
         {
@@ -657,6 +690,12 @@ public partial class MainWindow : Window
             if (args.IsSuccess) completed.TrySetResult();
             else completed.TrySetException(new InvalidOperationException("Не удалось загрузить PDF-просмотр."));
         }
+        void Crashed(object? sender, CoreWebView2ProcessFailedEventArgs args)
+        {
+            if (args.ProcessFailedKind is CoreWebView2ProcessFailedKind.BrowserProcessExited or CoreWebView2ProcessFailedKind.RenderProcessExited)
+                completed.TrySetException(new InvalidOperationException("Встроенный PDF-просмотрщик завершил работу."));
+        }
+        core.ProcessFailed += Crashed;
         core.NavigationStarting += Starting;
         core.NavigationCompleted += Completed;
         try
@@ -668,31 +707,14 @@ public partial class MainWindow : Window
         }
         finally
         {
-            core.NavigationStarting -= Starting;
-            core.NavigationCompleted -= Completed;
+            try
+            {
+                core.ProcessFailed -= Crashed;
+                core.NavigationStarting -= Starting;
+                core.NavigationCompleted -= Completed;
+            }
+            catch (Exception error) when (IsBrowserFailure(error)) { }
         }
-    }
-
-    private async Task InitializePdfWebViewAsync()
-    {
-        await PdfWebView.EnsureCoreWebView2Async(await GetWebEnvironmentAsync());
-        ConfigureBrowserResources(PdfWebView.CoreWebView2);
-    }
-
-    private Task<CoreWebView2Environment> GetWebEnvironmentAsync()
-    {
-        if (_webEnvironmentTask is not null) return _webEnvironmentTask;
-        if (File.Exists(Path.Combine(AppContext.BaseDirectory, "WebView2Loader.dll")))
-            CoreWebView2Environment.SetLoaderDllFolderPath(AppContext.BaseDirectory);
-        var userDataPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "QuickPreview", "WebView2");
-        return _webEnvironmentTask = CoreWebView2Environment.CreateAsync(userDataFolder: userDataPath);
-    }
-
-    private async Task InitializeModelWebViewAsync()
-    {
-        await ModelWebView.EnsureCoreWebView2Async(await GetWebEnvironmentAsync());
-        ConfigureBrowserResources(ModelWebView.CoreWebView2);
     }
 
     private async Task LoadModelAsync(string path, CancellationToken token, Dictionary<string, string>? preparedFiles = null)
@@ -704,9 +726,9 @@ public partial class MainWindow : Window
             session = preparedFiles is null
                 ? await ModelPreviewService.CreateSessionAsync(path, token)
                 : new ModelPreviewSession(preparedFiles, token);
+            token.ThrowIfCancellationRequested();
             PrepareHiddenBrowserView(ModelView);
-            _modelInitializationTask ??= InitializeModelWebViewAsync();
-            await _modelInitializationTask.WaitAsync(token);
+            await EnsureBrowserAsync(ModelWebView, token);
             token.ThrowIfCancellationRequested();
             ResumeBrowser(ModelWebView);
             _modelSession = session;
@@ -760,29 +782,32 @@ public partial class MainWindow : Window
         EndImagePan();
         ImageScrollViewer.ScrollToHorizontalOffset(0);
         ImageScrollViewer.ScrollToVerticalOffset(0);
+        var request = _previewCancellation;
         FitWindowToImage(image);
+        if (!ReferenceEquals(request, _previewCancellation) || request is { IsCancellationRequested: true }) return;
         // Native window resizing can re-enter WPF rendering. Keep the old
         // bitmap/header paired until the new geometry is ready for its swap.
         PreviewImage.Source = image;
         CommitPendingImageHeader();
-        ShowOnly(ImageView);
         FileMetaText.Text += $"  •  {summary}";
+        ShowOnly(ImageView);
         // The new orientation/window can invalidate the old viewport. Fit
         // before the first composition frame, rather than exposing the image
         // at its previous/preferred zoom until a later Loaded callback.
         ImageView.UpdateLayout();
         FitImageToViewport();
-        Dispatcher.BeginInvoke(new Action(FitImageToViewport), DispatcherPriority.Loaded);
+        Dispatcher.BeginInvoke(new Action(() => { if (_imageFitMode) FitImageToViewport(); }), DispatcherPriority.Loaded);
     }
 
-    private void ShowTextContent(string text, string summary, bool monospaced = true)
+    private void ShowTextContent(string text, string summary, bool monospaced = true, bool isTruncated = false)
     {
         PreviewText.Text = text;
         PreviewText.TextWrapping = monospaced ? TextWrapping.NoWrap : TextWrapping.Wrap;
         PreviewText.FontFamily = new FontFamily(monospaced ? "Cascadia Mono,Consolas" : "Segoe UI");
         PreviewText.FontSize = monospaced ? 13.5 : 16;
         PreviewText.ScrollToHome();
-        FileMetaText.Text += $"  •  {summary}";
+        FileMetaText.Text = isTruncated ? $"{PreviewSummary(summary, true)}  •  {FileMetaText.Text}"
+            : $"{FileMetaText.Text}  •  {summary}";
         ShowOnly(TextView);
     }
 
@@ -790,27 +815,14 @@ public partial class MainWindow : Window
     {
         var preview = await TechnicalPreviewService.LoadAsync(path, token);
         token.ThrowIfCancellationRequested();
-        ShowTextContent(preview.Text, preview.Summary);
+        ShowTextContent(preview.Text, preview.Summary, isTruncated: preview.IsTruncated);
     }
 
     private async Task LoadTableAsync(string path, CancellationToken token)
     {
         var table = await TabularPreviewService.LoadAsync(path, token);
         token.ThrowIfCancellationRequested();
-        var columns = new GridView { AllowsColumnReorder = false };
-        for (var index = 0; index < table.Columns.Count; index++)
-        {
-            columns.Columns.Add(new GridViewColumn
-            {
-                Header = table.Columns[index], Width = Math.Clamp(table.Columns[index].Length * 8 + 32, 150, 300),
-                DisplayMemberBinding = new System.Windows.Data.Binding($"[{index}]")
-            });
-        }
-        TableRowsList.View = columns;
-        TableRowsList.ItemsSource = table.Rows;
-        TableSummaryText.Text = table.Summary;
-        FileMetaText.Text += "  •  таблица";
-        ShowOnly(TableView);
+        ShowTableContent(table);
     }
 
     private async Task RenderPdfPageAsync(CancellationToken cancellationToken)
@@ -849,22 +861,14 @@ public partial class MainWindow : Window
     {
         var archive = await ArchivePreviewService.LoadAsync(path, token);
         token.ThrowIfCancellationRequested();
-        ArchiveSummaryText.Text = archive.Error ?? archive.Summary;
-        ArchiveEntriesList.ItemsSource = archive.Entries.Select(entry => new
-        {
-            Name = (entry.IsDirectory ? "📁  " : "") + entry.Path + (entry.IsEncrypted ? "  🔒" : ""),
-            Size = entry.IsDirectory ? "—" : entry.Size is { } length ? FormatFileSize(length) : "—",
-            Modified = entry.Modified?.ToString("g") ?? "—"
-        }).ToArray();
-        FileMetaText.Text += "  •  содержимое архива";
-        ShowOnly(ArchiveView);
+        ShowArchiveContent(archive);
     }
 
     private async Task LoadOfficeAsync(string path, CancellationToken token)
     {
         var document = await OfficePreviewService.LoadAsync(path, token);
         token.ThrowIfCancellationRequested();
-        ShowTextContent(document.Text, document.Summary);
+        ShowTextContent(document.Text, document.Summary, isTruncated: document.IsTruncated);
     }
 
     private static string FormatJson(string text)
@@ -894,7 +898,7 @@ public partial class MainWindow : Window
 
     private async Task LoadSystemPreviewAsync(string path, CancellationToken token)
     {
-        var thumbnail = await Task.Run(() => ShellThumbnailService.TryGetThumbnail(path, 900, thumbnailOnly: true));
+        var thumbnail = await IsolatedPreviewWorker.TryGetThumbnailAsync(path, 900, token);
         token.ThrowIfCancellationRequested();
         if (!string.Equals(_currentPath, path, StringComparison.OrdinalIgnoreCase))
             return;
@@ -917,14 +921,11 @@ public partial class MainWindow : Window
 
     internal void Navigate(NavigationDirection direction)
     {
-        if (ExplorerSelectionService.HasOriginWindow)
-        {
-            var previous = _navigationTail;
-            _navigationTail = NavigateFromExplorerAsync(previous, direction, _navigationEpoch,
-                ExplorerSelectionService.OriginGeneration, new System.Windows.Interop.WindowInteropHelper(this).Handle);
-            return;
-        }
+        NavigateKey(direction, isRepeat: false);
+    }
 
+    private void NavigateLocal(NavigationDirection direction)
+    {
         var offset = direction is NavigationDirection.Left or NavigationDirection.Up ? -1 : 1;
         var nextIndex = _navigationIndex + offset;
         if (nextIndex < 0 || nextIndex >= _navigationPaths.Count)
@@ -934,13 +935,12 @@ public partial class MainWindow : Window
         _ = ShowPreviewAsync(_navigationPaths[_navigationIndex], rebuildNavigation: false);
     }
 
-    private async Task NavigateFromExplorerAsync(Task previous, NavigationDirection direction, int epoch,
+    private async Task NavigateFromExplorerAsync(NavigationDirection direction, int epoch,
         int originGeneration, IntPtr previewWindow)
     {
         try
         {
-            try { await previous; } catch { }
-            if (!IsVisible || !IsActive || epoch != _navigationEpoch ||
+            if (!IsFollowingSelection || !IsVisible || !IsActive || epoch != _navigationEpoch ||
                 originGeneration != ExplorerSelectionService.OriginGeneration ||
                 !GlobalKeyboardHook.CanHandlePreviewNavigation()) return;
             // Accessibility providers can be slow. Keep their reads and Shell COM
@@ -1002,7 +1002,7 @@ public partial class MainWindow : Window
         DisposeModelPreview();
         ReleaseSpreadsheetDocument();
         if (!string.Equals(Path.GetExtension(_currentPath), ".pdf", StringComparison.OrdinalIgnoreCase)) ReleasePdfDocument();
-        else PdfWebView.CoreWebView2?.Stop();
+        else StopPdfSafely();
         StopMedia();
         ResetAudioArtwork();
         if (!preserveImage)
@@ -1048,6 +1048,7 @@ public partial class MainWindow : Window
 
     private void StopMedia()
     {
+        _preparedMedia = null;
         _mediaTimer.Stop();
         _audioPlayer.Stop();
         _audioPlayer.Close();
@@ -1066,6 +1067,8 @@ public partial class MainWindow : Window
     private void ShowOnly(UIElement visible)
     {
         RestorePreparingBrowserView();
+        if (visible != LoadingView && !_retainingImageDuringLoad && _currentPath is { } path)
+            SetDisplayed(new(path, _currentPathIsDirectory));
         if (!ReferenceEquals(visible, LoadingView) && _resetPreparedWindowSize && !_preparedWindowSizeSet)
         {
             SetDefaultWindowSize();
@@ -1073,12 +1076,12 @@ public partial class MainWindow : Window
         }
         _visualPreviewView = visible;
         ApplyRepresentationVisibility();
+        UpdatePreviewTools();
         if (!ReferenceEquals(visible, LoadingView) && _presentationPending &&
             _previewCancellation is { IsCancellationRequested: false } &&
-            (_canPresentPreparedPreview is null || _canPresentPreparedPreview()))
+            !AwaitingExplorerConfirmation)
         {
             _presentationPending = false;
-            _canPresentPreparedPreview = null;
             BringPreviewToFront(_activatePreparedPreview);
         }
     }
@@ -1121,26 +1124,21 @@ public partial class MainWindow : Window
 
     private void SetDefaultWindowSize()
     {
-        var area = SystemParameters.WorkArea;
-        Width = Math.Min(1000, area.Width * 0.86);
-        Height = Math.Min(700, area.Height * 0.86);
-        CenterInWorkArea(area);
+        var area = PreviewWorkArea(out _);
+        CenterInWorkArea(area, Math.Min(1000, area.Width * 0.86), Math.Min(700, area.Height * 0.86));
     }
 
     private void SetAudioWindowSize()
     {
         _preparedWindowSizeSet = true;
-        var area = SystemParameters.WorkArea;
-        Width = Math.Min(960, area.Width * 0.9);
-        Height = Math.Min(540, area.Height * 0.84);
-        CenterInWorkArea(area);
+        var area = PreviewWorkArea(out _);
+        CenterInWorkArea(area, Math.Min(960, area.Width * 0.9), Math.Min(540, area.Height * 0.84));
     }
 
     private void FitWindowToImage(BitmapSource bitmap)
     {
         _preparedWindowSizeSet = true;
-        var area = SystemParameters.WorkArea;
-        var dpi = VisualTreeHelper.GetDpi(this);
+        var area = PreviewWorkArea(out var dpi);
         _imageNaturalWidth = bitmap.PixelWidth / Math.Max(dpi.DpiScaleX, 1);
         _imageNaturalHeight = bitmap.PixelHeight / Math.Max(dpi.DpiScaleY, 1);
         var maxContentWidth = area.Width * 0.9;
@@ -1156,6 +1154,7 @@ public partial class MainWindow : Window
 
     private void FitImageToViewport()
     {
+        if (IsComparingImages) { FitComparison(); return; }
         if (_imageNaturalWidth <= 0 || _imageNaturalHeight <= 0 || ImageView.Visibility != Visibility.Visible)
             return;
 
@@ -1179,6 +1178,7 @@ public partial class MainWindow : Window
 
     private void SetImageZoom(double zoom, System.Windows.Point? viewportAnchor = null)
     {
+        if (IsComparingImages) { SetComparisonZoom(zoom); return; }
         if (_imageNaturalWidth <= 0 || _imageNaturalHeight <= 0)
             return;
 
@@ -1267,40 +1267,53 @@ public partial class MainWindow : Window
     private void ImageView_SizeChanged(object sender, SizeChangedEventArgs e)
     {
         if (_imageFitMode)
-            Dispatcher.BeginInvoke(new Action(FitImageToViewport), DispatcherPriority.Loaded);
+            Dispatcher.BeginInvoke(new Action(() => { if (_imageFitMode) FitImageToViewport(); }), DispatcherPriority.Loaded);
     }
 
-    private void CenterInWorkArea(Rect area)
+    private Rect? _preparedBounds;
+
+    private void CenterInWorkArea(Rect area, double width, double height) =>
+        ApplyPreviewBounds(new Rect(area.Left + (area.Width - width) / 2, area.Top + (area.Height - height) / 2,
+            width, height));
+
+    private void ApplyPreviewBounds(Rect bounds)
     {
-        Left = area.Left + (area.Width - Width) / 2;
-        Top = area.Top + (area.Height - Height) / 2;
+        if (_presentationPending && !IsVisible)
+        {
+            _preparedBounds = bounds;
+            return;
+        }
+        if (Math.Abs(Width - bounds.Width) > 0.5) Width = bounds.Width;
+        if (Math.Abs(Height - bounds.Height) > 0.5) Height = bounds.Height;
+        if (double.IsNaN(Left) || Math.Abs(Left - bounds.Left) > 0.5) Left = bounds.Left;
+        if (double.IsNaN(Top) || Math.Abs(Top - bounds.Top) > 0.5) Top = bounds.Top;
     }
 
     private void OpenCurrent()
     {
-        if (_currentPath is null) return;
-        if (_currentPathIsDirectory)
+        if (_displayed is not { } shown) return;
+        if (shown.IsDirectory)
         {
             RevealCurrent();
             return;
         }
-        TryShellAction(new ProcessStartInfo(_currentPath) { UseShellExecute = true }, "открыть файл");
+        TryShellAction(new ProcessStartInfo(shown.Path) { UseShellExecute = true }, "открыть файл");
     }
 
     private void RevealCurrent()
     {
-        if (_currentPath is null) return;
-        if (_currentPathIsDirectory)
-            TryShellAction(new ProcessStartInfo("explorer.exe", $"\"{_currentPath}\"") { UseShellExecute = true }, "показать папку");
+        if (_displayed is not { } shown) return;
+        if (shown.IsDirectory)
+            TryShellAction(new ProcessStartInfo("explorer.exe", $"\"{shown.Path}\"") { UseShellExecute = true }, "показать папку");
         else
-            TryShellAction(new ProcessStartInfo("explorer.exe", $"/select,\"{_currentPath}\"") { UseShellExecute = true }, "показать файл в папке");
+            TryShellAction(new ProcessStartInfo("explorer.exe", $"/select,\"{shown.Path}\"") { UseShellExecute = true }, "показать файл в папке");
     }
 
     private void TryShellAction(ProcessStartInfo startInfo, string action)
     {
         try
         {
-            using var process = Process.Start(startInfo);
+            using var process = _launch(startInfo);
             HidePreview();
         }
         catch (Exception exception) when (exception is Win32Exception or InvalidOperationException or
@@ -1314,25 +1327,36 @@ public partial class MainWindow : Window
 
     private void Window_PreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
     {
+        if (e.Handled) return;
+        if (e.IsRepeat && (e.Key == Key.F5 || e.Key == Key.Back && !SearchBox.IsKeyboardFocusWithin))
+        {
+            e.Handled = true;
+            return;
+        }
+        var modifiers = Keyboard.Modifiers;
+        var source = e.OriginalSource as DependencyObject;
+        if (source is null || source == this) source = Keyboard.FocusedElement as DependencyObject ?? source;
         if (e.Key == Key.Escape)
         {
-            HidePreview();
+            CloseSearchOrHide();
             e.Handled = true;
         }
-        else if ((e.Key is Key.Left or Key.Up or Key.Right or Key.Down) && GlobalKeyboardHook.CanHandlePreviewNavigation())
+        else if (HandleToolShortcut(e.Key, modifiers, source, e.IsRepeat)) e.Handled = true;
+        else if (GlobalKeyboardHook.PreviewControlOwnsKey(e.Key, source)) return;
+        else if (modifiers == ModifierKeys.None && (e.Key is Key.Left or Key.Up or Key.Right or Key.Down) && GlobalKeyboardHook.CanHandlePreviewNavigation())
         {
-            Navigate(e.Key switch
+            NavigateKey(e.Key switch
             {
                 Key.Left => NavigationDirection.Left,
                 Key.Up => NavigationDirection.Up,
                 Key.Right => NavigationDirection.Right,
                 _ => NavigationDirection.Down
-            });
+            }, e.IsRepeat);
             e.Handled = true;
         }
-        else if (e.Key == Key.Enter)
+        else if (e.Key == Key.Enter && modifiers == ModifierKeys.None)
         {
-            if (!IsFolderListFocused) OpenCurrent();
+            if (!e.IsRepeat) OpenCurrent();
             e.Handled = true;
         }
         else if (ImageView.Visibility == Visibility.Visible &&
@@ -1351,12 +1375,6 @@ public partial class MainWindow : Window
                  Keyboard.Modifiers.HasFlag(ModifierKeys.Control))
         {
             FitImageToViewport();
-            e.Handled = true;
-        }
-        else if (e.Key == Key.E && Keyboard.Modifiers.HasFlag(ModifierKeys.Control) &&
-                 Keyboard.Modifiers.HasFlag(ModifierKeys.Shift))
-        {
-            RevealCurrent();
             e.Handled = true;
         }
     }
@@ -1397,7 +1415,11 @@ public partial class MainWindow : Window
 
         var duration = GetActiveDuration();
         if (duration > TimeSpan.Zero)
-            _activeSlider.Maximum = duration.TotalSeconds;
+        {
+            _syncingPosition = true;
+            try { _activeSlider.Maximum = duration.TotalSeconds; }
+            finally { _syncingPosition = false; }
+        }
         if (_mediaPlaying)
             PlayActiveMedia();
         UpdateMediaPosition();
@@ -1410,6 +1432,7 @@ public partial class MainWindow : Window
 
         SetActivePosition(TimeSpan.Zero);
         PauseActiveMedia();
+        _mediaTimer.Stop();
         _mediaPlaying = false;
         if (_activePlayPauseButton is not null)
             _activePlayPauseButton.Content = "\uE768";
@@ -1438,6 +1461,8 @@ public partial class MainWindow : Window
             if (_activePlayPauseButton is not null) _activePlayPauseButton.Content = "\uE769";
         }
         _mediaPlaying = !_mediaPlaying;
+        if (_mediaPlaying) _mediaTimer.Start();
+        else { _mediaTimer.Stop(); UpdateMediaPosition(); }
     }
 
     private void MediaSlider_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
@@ -1473,8 +1498,6 @@ public partial class MainWindow : Window
 
         var ratio = Math.Clamp(pointerX / slider.ActualWidth, 0, 1);
         slider.Value = slider.Minimum + (slider.Maximum - slider.Minimum) * ratio;
-        SetActivePosition(TimeSpan.FromSeconds(slider.Value));
-        UpdateMediaPosition();
     }
 
     private static T? FindVisualParent<T>(DependencyObject? source) where T : DependencyObject
@@ -1494,7 +1517,11 @@ public partial class MainWindow : Window
             return;
 
         if (!_userSeeking)
-            _activeSlider.Value = Math.Clamp(GetActivePosition().TotalSeconds, _activeSlider.Minimum, _activeSlider.Maximum);
+        {
+            _syncingPosition = true;
+            try { _activeSlider.Value = Math.Clamp(GetActivePosition().TotalSeconds, _activeSlider.Minimum, _activeSlider.Maximum); }
+            finally { _syncingPosition = false; }
+        }
 
         var current = TimeSpan.FromSeconds(_activeSlider.Value);
         var total = GetActiveDuration();
@@ -1545,10 +1572,12 @@ public partial class MainWindow : Window
     private static string FormatTime(TimeSpan time) =>
         time.TotalHours >= 1 ? time.ToString(@"h\:mm\:ss") : time.ToString(@"m\:ss");
 
+    private bool _syncingPosition;
     private void MediaPositionSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
-        if (_userSeeking && sender is Slider slider && ReferenceEquals(slider, _activeSlider) && _activeTimeText is not null)
+        if (!_syncingPosition && _hasActiveMedia && ReferenceEquals(sender, _activeSlider) && _activeTimeText is not null)
         {
+            if (!_userSeeking) SetActivePosition(TimeSpan.FromSeconds(e.NewValue));
             var total = GetActiveDuration();
             var current = FormatTime(TimeSpan.FromSeconds(e.NewValue));
             _activeTimeText.Text = _usingAudioPlayer ? current : $"{current} / {FormatTime(total)}";

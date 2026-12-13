@@ -107,7 +107,11 @@ pub(super) fn table(path: &Path) -> Result<serde_json::Value> {
         started = true;
         if c == '"' && (quoted || field.is_empty()) {
             if quoted && index + 1 < chars.len() && chars[index + 1] == '"' {
-                field.push('"');
+                if field.len() < 4096 {
+                    field.push('"');
+                } else {
+                    truncated = true;
+                }
                 index += 1;
             } else {
                 quoted = !quoted;
@@ -141,6 +145,8 @@ pub(super) fn table(path: &Path) -> Result<serde_json::Value> {
     if records.len() < 301 && (started || !fields.is_empty() || !field.is_empty()) {
         if fields.len() < 50 {
             fields.push(field);
+        } else {
+            truncated = true;
         }
         records.push(fields);
     }
@@ -170,7 +176,7 @@ pub(super) fn table(path: &Path) -> Result<serde_json::Value> {
     if truncated {
         summary.push_str(" · показана часть таблицы");
     }
-    Ok(serde_json::json!({"Columns":columns,"Rows":rows,"Summary":summary}))
+    Ok(serde_json::json!({"Columns":columns,"Rows":rows,"Summary":summary,"IsTruncated":truncated}))
 }
 fn detect_delimiter(text: &str) -> char {
     let candidates = [',', ';', '\t', '|'];

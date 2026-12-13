@@ -2,9 +2,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows;
-using System.Windows.Controls;
 using System.Windows.Input;
-using System.Windows.Media;
 using System.Windows.Threading;
 
 namespace QuickPreview;
@@ -28,10 +26,14 @@ internal sealed class GlobalKeyboardHook : IDisposable
     private IntPtr _hook;
     private readonly HashSet<uint> _consumedKeys = new();
     private bool _explorerNavigationWakeQueued;
+    private uint _heldArrow;
+    private int _arrowVersion;
+    private bool _repeatQueued;
 
     public event Action? SpacePressed;
     internal ExplorerSpaceGesture? DispatchedSpaceGesture { get; private set; }
-    public event Action<NavigationDirection>? NavigateRequested;
+    public event Action<NavigationDirection, bool>? NavigateRequested;
+    public event Action<NavigationDirection>? NavigationReleased;
     internal event Action<IntPtr, int, long>? ExplorerNavigationObserved;
     public event Action? CloseRequested;
 
@@ -73,7 +75,17 @@ internal sealed class GlobalKeyboardHook : IDisposable
             var isUp = message == WmKeyUp || message == WmSysKeyUp;
             var key = data.VirtualKeyCode;
             if (isUp && _consumedKeys.Remove(key))
+            {
+                if (key == _heldArrow)
+                {
+                    _heldArrow = 0;
+                    _arrowVersion++;
+                    // This only clears the in-memory repeat slot. No COM or
+                    // activation is allowed before leaving the native hook.
+                    NavigationReleased?.Invoke((NavigationDirection)key);
+                }
                 return new IntPtr(1);
+            }
 
             if (isDown && key == VkSpace)
             {
@@ -118,14 +130,29 @@ internal sealed class GlobalKeyboardHook : IDisposable
             {
                 if (CanHandleNavigation())
                 {
-                    _consumedKeys.Add(key);
+                    var repeat = !_consumedKeys.Add(key);
+                    if (repeat && (_repeatQueued || key != _heldArrow)) return new IntPtr(1);
+                    if (!repeat)
+                    {
+                        if (_heldArrow != 0) NavigationReleased?.Invoke((NavigationDirection)_heldArrow);
+                        _heldArrow = key;
+                        _arrowVersion++;
+                    }
+                    var version = _arrowVersion;
                     var direction = (NavigationDirection)key;
+                    if (repeat) _repeatQueued = true;
                     System.Windows.Application.Current.Dispatcher.BeginInvoke(new Action(() =>
                     {
-                        // A queued repeat must not change a hidden preview or steal focus
-                        // after the user has already switched to another application.
+                        if (repeat)
+                        {
+                            _repeatQueued = false;
+                            if (version != _arrowVersion) return;
+                        }
                         if (CanHandleNavigation())
-                            NavigateRequested?.Invoke(direction);
+                        {
+                            NavigateRequested?.Invoke(direction, repeat);
+                            if (!repeat && version != _arrowVersion) NavigationReleased?.Invoke(direction);
+                        }
                     }));
                     return new IntPtr(1);
                 }
@@ -143,7 +170,7 @@ internal sealed class GlobalKeyboardHook : IDisposable
     private void ObserveExplorerNavigation()
     {
         if (_explorerNavigationWakeQueued || ExplorerNavigationObserved is null || HasModifiers() ||
-            System.Windows.Application.Current.MainWindow is not { IsVisible: true }) return;
+            System.Windows.Application.Current.MainWindow is not MainWindow { IsPreviewOpenOrPending: true, IsFollowingSelection: true }) return;
         var foreground = GetForegroundWindow();
         // This is a passive wake only. Keep Shell/COM and focus checks outside
         // the low-level callback, and let Explorer receive the original key.
@@ -171,7 +198,7 @@ internal sealed class GlobalKeyboardHook : IDisposable
     }
 
     internal static bool CanObserveExplorerNavigation(IntPtr foreground) =>
-        !HasModifiers() && System.Windows.Application.Current.MainWindow is { IsVisible: true } &&
+        !HasModifiers() && System.Windows.Application.Current.MainWindow is MainWindow { IsPreviewOpenOrPending: true, IsFollowingSelection: true } &&
         ExplorerSelectionService.IsOriginWindow(foreground) && ExplorerSelectionService.IsOriginTabActive &&
         !NativeInputHasFocus(foreground);
 
@@ -185,26 +212,29 @@ internal sealed class GlobalKeyboardHook : IDisposable
             return false;
 
         if (IsPreviewForeground(foreground))
-            return !NativeInputHasFocus(foreground) && !PreviewControlNeedsArrowKeys();
+            return !NativeInputHasFocus(foreground) &&
+                !PreviewControlOwnsKey(Key.Space, Keyboard.FocusedElement as DependencyObject);
+        return FileAreaHasFocus(foreground);
+    }
 
-        var className = GetWindowClass(foreground);
-        if (ExplorerSelectionService.IsDesktopWindow(foreground))
-        {
-            var info = new GuiThreadInfo { Size = Marshal.SizeOf<GuiThreadInfo>() };
-            var view = ExplorerSelectionService.GetActiveExplorerTab(foreground);
-            return GetGUIThreadInfo(GetWindowThreadProcessId(foreground, IntPtr.Zero), ref info) &&
-                (info.Focus == view || IsChild(view, info.Focus)) && !NativeInputHasFocus(foreground);
-        }
-        if (!string.Equals(className, "CabinetWClass", StringComparison.Ordinal) &&
-            !string.Equals(className, "ExploreWClass", StringComparison.Ordinal))
-            return false;
+    private static bool FileAreaHasFocus(IntPtr foreground)
+    {
+        if (GetWindowClass(foreground) is not ("CabinetWClass" or "ExploreWClass") &&
+            !ExplorerSelectionService.IsDesktopWindow(foreground)) return false;
+        var tab = ExplorerSelectionService.GetActiveExplorerTab(foreground);
+        var info = new GuiThreadInfo { Size = Marshal.SizeOf<GuiThreadInfo>() };
+        if (tab == IntPtr.Zero || !GetGUIThreadInfo(GetWindowThreadProcessId(foreground, IntPtr.Zero), ref info) ||
+            info.Focus == IntPtr.Zero || (info.Flags & (0x4 | 0x8 | 0x10)) != 0 || info.Caret != IntPtr.Zero ||
+            (tab != info.Focus && !IsChild(tab, info.Focus))) return false;
 
-        return !NativeInputHasFocus(foreground);
+        // A DirectUIHWND is also used for Explorer's address/search/command
+        // controls. Require the actual Shell view in the focus ancestry.
+        return ExplorerKeyRouting.InFileView(info.Focus, tab, GetWindowClass, static window => GetAncestor(window, 1));
     }
 
     private static bool CanHandleNavigation()
     {
-        if (HasModifiers() || System.Windows.Application.Current.MainWindow is not { IsVisible: true })
+        if (HasModifiers() || System.Windows.Application.Current.MainWindow is not MainWindow { IsVisible: true, IsFollowingSelection: true })
             return false;
 
         var foreground = GetForegroundWindow();
@@ -227,7 +257,8 @@ internal sealed class GlobalKeyboardHook : IDisposable
     }
 
     internal static bool CanHandlePreviewNavigation() =>
-        !HasModifiers() && !PreviewControlNeedsArrowKeys() && !NativeInputHasFocus(GetForegroundWindow());
+        !HasModifiers() && System.Windows.Application.Current.MainWindow is MainWindow { IsFollowingSelection: true } &&
+        !PreviewControlNeedsArrowKeys() && !NativeInputHasFocus(GetForegroundWindow());
 
     private static bool IsPreviewForeground(IntPtr foreground)
     {
@@ -238,24 +269,11 @@ internal sealed class GlobalKeyboardHook : IDisposable
         return previewHandle != IntPtr.Zero && GetAncestor(foreground, GaRoot) == previewHandle;
     }
 
-    private static bool PreviewControlNeedsArrowKeys()
-    {
-        if (System.Windows.Application.Current.MainWindow is MainWindow { IsFolderListFocused: true })
-            return true;
+    private static bool PreviewControlNeedsArrowKeys() =>
+        PreviewControlOwnsKey(Key.Down, Keyboard.FocusedElement as DependencyObject);
 
-        for (var current = Keyboard.FocusedElement as DependencyObject; current is not null;)
-        {
-            if (current is Slider or System.Windows.Controls.ComboBox or PasswordBox or System.Windows.Controls.TabControl or TabItem ||
-                current is System.Windows.Controls.Primitives.TextBoxBase { IsReadOnly: false })
-                return true;
-
-            current = current is Visual || current is System.Windows.Media.Media3D.Visual3D
-                ? VisualTreeHelper.GetParent(current)
-                : LogicalTreeHelper.GetParent(current);
-        }
-
-        return false;
-    }
+    internal static bool PreviewControlOwnsKey(Key key, DependencyObject? focused) =>
+        ExplorerKeyRouting.PreviewControlOwnsKey(key, focused);
 
     private static bool HasModifiers() =>
         IsKeyDown(0x10) || IsKeyDown(0x11) || IsKeyDown(0x12) || IsKeyDown(0x5B) || IsKeyDown(0x5C);

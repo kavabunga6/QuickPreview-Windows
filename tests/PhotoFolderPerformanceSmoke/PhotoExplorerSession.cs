@@ -93,7 +93,7 @@ internal sealed class PhotoExplorerSession : IDisposable
         catch { fixture.Dispose(); throw; }
     }
 
-    internal void Select(string path)
+    internal void Select(string path, bool notify = true)
     {
         EnsureForeground(); object? item = null;
         try
@@ -105,7 +105,7 @@ internal sealed class PhotoExplorerSession : IDisposable
             // owned Explorer selection. Older baselines have no such callback.
             // This excludes low-level hook/physical key latency explicitly.
             var wake = typeof(App).GetMethod("WakeAfterExplorerNavigation", Methods);
-            if (wake is not null)
+            if (notify && wake is not null)
             {
                 var service = typeof(App).Assembly.GetType("QuickPreview.ExplorerSelectionService", true)!;
                 var generation = (int)service.GetProperty("OriginGeneration", Methods)!.GetValue(null)!;

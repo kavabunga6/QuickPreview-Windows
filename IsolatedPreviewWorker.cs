@@ -1,117 +1,71 @@
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
-using System.Text.Json;
 using System.Windows.Media.Imaging;
 using Microsoft.Win32.SafeHandles;
 
 namespace QuickPreview;
 
 internal sealed record RenderedPreview(BitmapSource Image, string Summary);
-internal sealed record PreviewWorkerResult(bool Success, string Summary, string? Error = null);
 
 // Complex native decoders run in a disposable process. A corrupt drawing or image
 // cannot retain the preview UI, and selection changes terminate outstanding work.
 internal static class IsolatedPreviewWorker
 {
-    private static readonly SemaphoreSlim Gate = new(1);
+    private static readonly SemaphoreSlim Gate = new(1, 1);
     internal static SemaphoreSlim WorkerGate => Gate;
     public static Task<RenderedPreview> RenderAsync(string kind, string path, CancellationToken token) =>
         RenderCoreAsync(kind, path, TimeSpan.FromSeconds(20), token);
 
-    internal static Task<RenderedPreview> RenderThumbnailAsync(string path, CancellationToken token) =>
-        RenderCoreAsync("thumbnail", path, TimeSpan.FromSeconds(2), token);
+    internal static async Task<BitmapSource?> TryGetThumbnailAsync(string path, int size, CancellationToken token)
+    {
+        if (size is not (512 or 900)) throw new ArgumentOutOfRangeException(nameof(size));
+        try
+        {
+            var kind = size == 512 ? "artwork" : "system-thumbnail";
+            return (await RenderCoreAsync(kind, path, TimeSpan.FromSeconds(2), token).ConfigureAwait(false)).Image;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            token.ThrowIfCancellationRequested();
+            // Artwork and Shell previews are optional.
+            return null;
+        }
+    }
 
     private static async Task<RenderedPreview> RenderCoreAsync(string kind, string path, TimeSpan timeout, CancellationToken token)
     {
-        var cacheKey = await RenderedPreviewCache.CreateKeyAsync(kind, path, token);
+        var key = await RenderedPreviewCache.CreateKeyAsync(kind, path, token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
-        if (cacheKey is not null && RenderedPreviewCache.Shared.TryGet(cacheKey, out var cached))
+        if (key is not null && RenderedPreviewCache.Shared.TryGet(key, out var cached)) return cached!;
+
+        async Task<RenderedPreview?> CheckCacheAsync()
         {
+            // An earlier request may have populated the cache while we waited.
+            if (key is null) return null;
+            key = await RenderedPreviewCache.CreateKeyAsync(kind, path, token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
-            return cached!;
+            return key is not null && RenderedPreviewCache.Shared.TryGet(key, out var found) ? found : null;
         }
-        await Gate.WaitAsync(token);
-        var root = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "QuickPreview", "renders"));
-        var directory = Path.GetFullPath(Path.Combine(root, Guid.NewGuid().ToString("N")));
-        try
-        {
-            token.ThrowIfCancellationRequested();
-            // A preceding request may have populated the cache while this one
-            // waited. Refresh the stamp and avoid starting a duplicate decoder.
-            if (cacheKey is not null)
+
+        var executable = Path.Combine(AppContext.BaseDirectory, "QuickPreview.exe");
+        var result = await WorkerProcess.RunAsync(executable, kind, path, false, timeout, null,
+            (directory, status) =>
             {
-                cacheKey = await RenderedPreviewCache.CreateKeyAsync(kind, path, token);
-                token.ThrowIfCancellationRequested();
-                if (cacheKey is not null && RenderedPreviewCache.Shared.TryGet(cacheKey, out cached))
-                {
-                    token.ThrowIfCancellationRequested();
-                    return cached!;
-                }
-            }
-            Directory.CreateDirectory(directory);
-            var executable = Path.Combine(AppContext.BaseDirectory, "QuickPreview.exe");
-            if (!File.Exists(executable))
-                throw new FileNotFoundException("Не найден модуль предпросмотра. Переустановите QuickPreview.");
-            var start = new ProcessStartInfo(executable)
-            {
-                UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden,
-                RedirectStandardInput = true,
-                WorkingDirectory = AppContext.BaseDirectory
-            };
-            foreach (var argument in new[] { "--preview-worker-contained", kind, Path.GetFullPath(path), directory })
-                start.ArgumentList.Add(argument);
-            using var job = new PreviewJob();
-            using var process = Process.Start(start) ?? throw new IOException("Не удалось запустить модуль предпросмотра.");
-            try
-            {
-                job.Assign(process);
-                token.ThrowIfCancellationRequested();
-                await process.StandardInput.WriteLineAsync("QuickPreview-job-ready");
-                process.StandardInput.Close();
-                await process.WaitForExitAsync(token).WaitAsync(timeout, token);
-                var resultPath = Path.Combine(directory, "result.json");
-                if (!File.Exists(resultPath) || new FileInfo(resultPath).Length > 64 * 1024)
-                    throw new NotSupportedException("Обработчик не смог прочитать файл в пределах памяти предпросмотра.");
-                var result = JsonSerializer.Deserialize<PreviewWorkerResult>(await File.ReadAllTextAsync(resultPath, token));
-                if (result is not { Success: true })
-                    throw new NotSupportedException(result?.Error ?? "Формат изображения или чертежа не поддерживается.");
                 var rawPath = Path.Combine(directory, "preview.bgra");
                 var imagePath = File.Exists(rawPath) ? rawPath : Path.Combine(directory, "preview.png");
                 var maximumBytes = imagePath == rawPath ? PreviewBitmapTransport.MaximumFileBytes : 80L * 1024 * 1024;
                 if (!File.Exists(imagePath) || new FileInfo(imagePath).Length > maximumBytes)
                     throw new IOException("Обработчик не вернул изображение предпросмотра.");
-                // Both bounded pixel transport and legacy PNGs are read away
-                // from WPF's input/keyboard-hook dispatcher.
-                var bitmap = await Task.Run(() => DecodeTransport(imagePath, token), token);
-                token.ThrowIfCancellationRequested();
-                var preview = new RenderedPreview(bitmap, result.Summary);
-                await RenderedPreviewCache.Shared.StoreIfCurrentAsync(cacheKey, preview, token);
-                token.ThrowIfCancellationRequested();
-                return preview;
-            }
-            catch (TimeoutException)
-            {
-                throw new NotSupportedException("Файл слишком сложный для быстрого предпросмотра. Откройте его в профильном приложении.");
-            }
-            finally
-            {
-                try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
-                catch (InvalidOperationException) { }
-                finally { job.Dispose(); }
-                await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
-            }
-        }
-        finally
-        {
-            // The only recursive cleanup target is this generated, verified session directory.
-            if (directory.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
-                try { Directory.Delete(directory, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
-            Gate.Release();
-        }
+                return new RenderedPreview(DecodeTransport(imagePath, token), status.Summary);
+            }, token, checkCache: CheckCacheAsync,
+            store: preview => RenderedPreviewCache.Shared.StoreIfCurrentAsync(key, preview, token)).ConfigureAwait(false)
+            ?? throw new NotSupportedException("Формат файла не поддерживается.");
+        token.ThrowIfCancellationRequested();
+        return result;
     }
 
-    private static BitmapSource DecodeTransport(string path, CancellationToken token)
+    internal static BitmapSource DecodeTransport(string path, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         if (Path.GetExtension(path).Equals(".bgra", StringComparison.OrdinalIgnoreCase))
@@ -137,7 +91,19 @@ internal static class IsolatedPreviewWorker
         public PreviewJob()
         {
             _handle = CreateJobObject(IntPtr.Zero, null);
-            if (_handle.IsInvalid) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+            try
+            {
+                if (_handle.IsInvalid) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+                Configure();
+            }
+            catch
+            {
+                _handle.Dispose();
+                throw;
+            }
+        }
+        private void Configure()
+        {
             var limits = new ExtendedLimits
             {
                 Basic = new BasicLimits { Flags = 0x2000 | 0x100 | 0x8 | 0x20, ActiveProcessLimit = 1, PriorityClass = 0x4000 },

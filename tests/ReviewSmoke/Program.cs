@@ -1,0 +1,457 @@
+using System.Diagnostics;
+using System.IO;
+using System.IO.Compression;
+using System.Reflection;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using QuickPreview;
+
+internal static class Program
+{
+    private static MainWindow window = null!;
+    private const BindingFlags Flags = BindingFlags.Instance | BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public;
+    private static readonly string Output = Path.Combine(AppContext.BaseDirectory, "offscreen");
+    private static int checks;
+    private static FieldInfo Field(string name) => typeof(MainWindow).GetField(name, Flags)!;
+    private static object? Invoke(string name, params object?[] values) =>
+        typeof(MainWindow).GetMethod(name, Flags)!.Invoke(window, values);
+    private static T Element<T>(string name) where T : FrameworkElement => (T)window.FindName(name);
+    private static void Check(bool success, string message)
+    {
+        if (!success) throw new InvalidOperationException(message);
+        checks++;
+    }
+
+    [STAThread]
+    private static int Main()
+    {
+        var exit = 1;
+        var app = new App();
+        app.InitializeComponent();
+        var startup = typeof(App).GetMethod("App_OnStartup", Flags)!;
+        app.Startup -= (StartupEventHandler)Delegate.CreateDelegate(typeof(StartupEventHandler), app, startup);
+        app.Dispatcher.BeginInvoke(new Action(async () =>
+        {
+            try
+            {
+                Directory.CreateDirectory(Output);
+                window = new MainWindow();
+                app.MainWindow = window;
+                window.IsVisibleChanged += (_, e) =>
+                {
+                    if (e.NewValue is true) throw new InvalidOperationException("The test window must remain hidden.");
+                };
+                await RunAsync();
+                Console.WriteLine($"PASS {checks} review checks without activation, real Shell actions or clipboard access.");
+                exit = 0;
+            }
+            catch (Exception error) { Console.Error.WriteLine(error); }
+            finally
+            {
+                if (window is not null)
+                {
+                    window.HidePreview();
+                    Invoke("StopOriginLifetimeMonitoring");
+                    foreach (var name in new[] { "ModelWebView", "PdfWebView", "SpreadsheetWebView" })
+                        (window.FindName(name) as IDisposable)?.Dispose();
+                }
+                app.Shutdown();
+                Dispatcher.ExitAllFrames();
+            }
+        }));
+        Dispatcher.Run();
+        return exit;
+    }
+
+    private static Task Prepare(string path, string? other = null) =>
+        ((Task)Invoke("LoadRequestAsync", path, true, false, false, false, other, true)!).WaitAsync(TimeSpan.FromSeconds(15));
+
+    private static async Task RunAsync()
+    {
+        var fixtures = Path.Combine(Output, Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(fixtures);
+        var first = Path.Combine(fixtures, "a.png");
+        var second = Path.Combine(fixtures, "b.png");
+        var last = Path.Combine(fixtures, "c.png");
+        WriteImage(first, Colors.SteelBlue);
+        WriteImage(second, Colors.DarkOrange);
+        WriteImage(last, Colors.Teal);
+        var text = Path.Combine(fixtures, "Отчёт за декабрь — сводная таблица расходов.txt");
+        File.WriteAllText(text, "Example document\nOne match\nTwo MATCH results");
+        var csv = Path.Combine(fixtures, "test.csv");
+        File.WriteAllText(csv, "Item,Quantity\nSteel,14\nWood,82\nGlass,98");
+        var zip = Path.Combine(fixtures, "test.zip");
+        using (var file = ZipFile.Open(zip, ZipArchiveMode.Create))
+        {
+            file.CreateEntry("nested/test.txt");
+            file.CreateEntry("another.csv");
+        }
+
+        // Exercise the real preview pipeline with its reveal gate closed.
+        await Prepare(text);
+        Check(!window.IsVisible && View() == "TextView", "The first prepared file is still hidden");
+        Invoke("OpenPreviewSearch");
+        var input = Element<TextBox>("SearchBox");
+        input.Text = "match";
+        Invoke("RefreshPreviewSearch");
+        var document = Element<TextBox>("PreviewText");
+        Check(document.SelectedText == "match", "Ctrl+F finds the first match");
+        Invoke("FindMatch", false);
+        Check(document.SelectedText == "MATCH", "Next is case-insensitive");
+        Invoke("FindMatch", true);
+        Check(document.SelectedText == "match", "Previous wraps to earlier occurrences");
+        string? copiedText = null;
+        BitmapSource? copiedImage = null;
+        Field("_copyText").SetValue(window, new Action<string>(value => copiedText = value));
+        Field("_copyImage").SetValue(window, new Action<BitmapSource>(value => copiedImage = value));
+        Invoke("CopyPreview", false);
+        Check(copiedText == "match", "Copy uses only the selected text");
+        Invoke("CopyPreview", true);
+        Check(copiedText == text, "Copy path uses the displayed document");
+        RenderLayout("search", "SearchBox", "PreviousMatch", "NextMatch", "CloseSearch");
+        Invoke("CloseSearchOrHide");
+        Check(Element<Border>("SearchPanel").Visibility == Visibility.Collapsed && document.Text.Length > 0,
+            "Esc first closes search without hiding the file");
+        Invoke("ShowTextContent", new string('x', 500000), "DOCX", false, true);
+        Check(Element<TextBlock>("FileMetaText").Text.StartsWith("Показана часть"), "Truncation survives a full buffer");
+        foreach (var (file, listName, query) in new[]
+        {
+            (csv, "TableRowsList", "wood"), (zip, "ArchiveEntriesList", "nested"), (fixtures, "FolderEntriesList", "b.png")
+        })
+        {
+            await Prepare(file);
+            var list = Element<ListView>(listName);
+            var count = list.Items.Count;
+            Invoke("OpenPreviewSearch");
+            input.Text = query;
+            Invoke("RefreshPreviewSearch");
+            Check(count > 1 && list.Items.Count == 1, $"Filtered {listName} {count} {View()}");
+            Invoke("ClosePreviewSearch");
+            Check(list.Items.Count == count, "Closing restores the unfiltered list");
+        }
+        Check(!(bool)Invoke("IsSafeFolderChild", fixtures, "shortcut.lnk", CancellationToken.None)! &&
+              !(bool)Invoke("IsSafeFolderChild", fixtures, "..\\file", CancellationToken.None)! &&
+              (bool)Invoke("IsSafeFolderChild", fixtures, "a.png", CancellationToken.None)!, "Folder action only accepts plain files");
+        var contents = Element<ListView>("FolderEntriesList");
+        contents.SelectedItem = contents.Items.Cast<object>().Single(item =>
+            (string?)item.GetType().GetProperty("Name")?.GetValue(item) == "a.png");
+        await (Task)Invoke("BrowseSelectedAsync")!;
+        Check(Displayed() == first && View() == "ImageView", "Explicit nested preview in the hidden host");
+        await (Task)Invoke("ReturnToFolderAsync")!;
+        Check(Displayed() == fixtures && contents.SelectedItem is { } selected &&
+            (string?)selected.GetType().GetProperty("Name")!.GetValue(selected) == "a.png", "Folder return selects the original row");
+        await Prepare(first, second);
+        Check(View() == "ImageView" && Element<Image>("SecondPicture").Source is BitmapSource,
+            "Two ordinary photos load into a single comparison");
+        RenderLayout("comparison", "SearchFileButton", "RefreshFileButton", "PinFileButton", "RepresentationBar", "ClosePreviewButton");
+        Invoke("SetComparisonZoom", 2d);
+        Field("_comparisonOffset").SetValue(window, new Vector(15, 23));
+        Invoke("SetComparisonMode", 1);
+        Invoke("SetComparisonMode", 2);
+        Check(Displayed() == second && (double)Field("_imageZoom").GetValue(window)! == 2 &&
+            (Vector)Field("_comparisonOffset").GetValue(window)! == new Vector(15, 23), "B keeps the camera and becomes the action target");
+        Invoke("CopyPreview", false);
+        Check(ReferenceEquals(copiedImage, Element<Image>("SecondPicture").Source), "Copy uses displayed B in the decoded resolution");
+        Invoke("SetComparisonMode", 0);
+        Check(Displayed() == first && Element<Image>("FirstPicture").Width == Element<Image>("SecondPicture").Width,
+            "Side-by-side shares scale with A as primary");
+
+        var hiddenSize = new Size(window.Width, window.Height);
+        await Prepare(first);
+        Check(hiddenSize == new Size(window.Width, window.Height) &&
+            Field("_preparedBounds").GetValue(window) is Rect { Width: >= 520, Height: >= 340 },
+            "Queue the final photo size without allocating intermediate hidden window surfaces");
+        Check(Element<Image>("SecondPicture").Source is null, "Leaving comparison releases B");
+        Invoke("HandleToolShortcut", Key.P, ModifierKeys.Control, null, false);
+        Invoke("HandleToolShortcut", Key.P, ModifierKeys.Control, null, true);
+        Invoke("UpdatePreviewFromExplorer", second);
+        Check((string?)Field("_currentPath").GetValue(window) == first, "A pinned preview ignores selection changes");
+        Invoke("TogglePin");
+        var oldBitmap = Element<Image>("PreviewImage").Source;
+        Invoke("SetImageZoom", 2d, null);
+        Field("_previewLoading").SetValue(window, false);
+        WriteImage(first, Colors.Olive);
+        await (Task)Invoke("RefreshFileAsync")!;
+        Check((double)Field("_imageZoom").GetValue(window)! == 2 &&
+            Element<Image>("PreviewImage").Source is BitmapSource fresh && !ReferenceEquals(fresh, oldBitmap),
+            "F5 invalidates the cache and restores zoom");
+        var requests = new List<ProcessStartInfo>();
+        Field("_launch").SetValue(window, new Func<ProcessStartInfo, Process?>(command =>
+        {
+            requests.Add(command);
+            return null;
+        }));
+        Field("_currentPath").SetValue(window, second);
+        Field("_retainingImageDuringLoad").SetValue(window, true);
+        Invoke("OpenCurrent");
+        Check(requests.Count == 1 && requests[0].FileName == first, "Open uses the displayed A while B is pending");
+        await Prepare(first);
+        Field("_currentPath").SetValue(window, second);
+        Field("_retainingImageDuringLoad").SetValue(window, true);
+        Invoke("RevealCurrent");
+        Check(requests.Count == 2 && requests[1].Arguments.Contains(first), "Reveal targets displayed A");
+        await Prepare(first);
+        var blocked = (SemaphoreSlim)typeof(MainWindow).Assembly.GetType("QuickPreview.IsolatedPreviewWorker")!
+            .GetProperty("WorkerGate", Flags)!.GetValue(null)!;
+        await blocked.WaitAsync();
+        Task b, c;
+        try
+        {
+            b = Prepare(second);
+            c = Prepare(last);
+        }
+        finally { blocked.Release(); }
+        await Task.WhenAll(b, c);
+        Check(Displayed() == last && Element<TextBlock>("FileNameText").Text == "c.png" && View() == "ImageView",
+            "Late completion of B cannot overwrite C");
+        var source = PresentationSource.FromVisual(window)!;
+        foreach (var control in new[] { "ClosePreviewButton", "RevealInFolderButton", "OpenFileButton", "PinFileButton" })
+        {
+            var button = Element<Button>(control);
+            var key = new KeyEventArgs(Keyboard.PrimaryDevice, source, Environment.TickCount, Key.Enter)
+                { RoutedEvent = Keyboard.PreviewKeyDownEvent, Source = button };
+            button.RaiseEvent(key);
+            Check(!key.Handled && requests.Count == 2, $"Enter routed to {control} without invoking Open");
+        }
+        Element<Button>("RevealInFolderButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Check(requests.Count == 3 && requests[2].FileName == "explorer.exe" && requests[2].Arguments.Contains(last),
+            "Reveal button dispatches exactly its own command");
+        var rect = (Rect)Invoke("LogicalArea", new System.Drawing.Rectangle(-2400, -900, 2400, 1800), new DpiScale(1.5, 1.5))!;
+        Check(rect == new Rect(-1600, -600, 1600, 1200), "Per-monitor conversion preserves negative coordinates");
+        await BrowserFailuresAsync();
+        if (Environment.GetCommandLineArgs().Contains("--browser")) await CheckHiddenBrowserAsync(fixtures);
+        CheckSeekAndPause();
+        await Prepare(text);
+        var firstFile = Element<TextBox>("PreviewText");
+        Field("_previewLoading").SetValue(window, false);
+        File.WriteAllText(text, "Revised log");
+        await (Task)Invoke("RefreshFileAsync")!;
+        Check(firstFile.Text == "Revised log", "F5 reopens a saved text file");
+        await Prepare(csv);
+        if (Field("_sourceProbeTask").GetValue(window) is Task probe) await probe;
+        Element<TabControl>("PreviewTabs").SelectedIndex = 1;
+        if (Field("_sourceLoadTask").GetValue(window) is Task task) await task;
+        Invoke("OpenPreviewSearch");
+        input.Text = "Steel";
+        Invoke("RefreshPreviewSearch");
+        Check(Element<TextBox>("SourcePreviewText").SelectedText == "Steel", "Source tab searches raw text");
+        Invoke("ClosePreviewSearch");
+        window.HidePreview();
+        Check(document.Text.Length == 0 && Element<Image>("PreviewImage").Source is null &&
+            Element<Border>("AudioArtworkBorder").Background is not ImageBrush && Displayed() is null, "Hide releases document and image references");
+#if DEBUG
+        var series = new List<(string Stage, int Rounds)> { ("warm-before", 2), ("warm-after", 12) };
+        if (Environment.GetCommandLineArgs().Contains("--soak"))
+            series.AddRange(new[] { ("warm-108", 24), ("warm-216", 36), ("warm-324", 36), ("warm-settled", 0) });
+        foreach (var (stage, rounds) in series)
+        {
+            for (var i = 0; i < rounds; i++)
+            {
+                await Prepare(first);
+                await Prepare(last);
+                await Prepare(text);
+            }
+            window.HidePreview();
+            await Task.Delay(rounds == 0 ? 5000 : 500);
+            // Normalize deferred WPF resource release in the test process only.
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            await Task.Delay(300);
+            Invoke("RecordResourceSample", stage);
+            var log = Path.Combine(AppContext.BaseDirectory, "preview-resources.jsonl");
+            string? sample = null;
+            for (var attempt = 0; attempt < 40 && sample is null; attempt++)
+            {
+                await Task.Delay(50);
+                if (!File.Exists(log)) continue;
+                using var inputLog = new FileStream(log, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                using var reader = new StreamReader(inputLog);
+                while (reader.ReadLine() is { } line)
+                    if (line.EndsWith('}') && line.Contains($"\"Stage\":\"{stage}\"") &&
+                        line.Contains($"\"OwnerPid\":{Environment.ProcessId},")) sample = line;
+            }
+            Check(sample is not null && !sample.Contains(fixtures) && !sample.Contains("a.png"),
+                "Resource sample belongs to the test process and contains no file name");
+            Check(!window.IsVisible && Displayed() is null, "Warm resource sample after hiding");
+        }
+#endif
+    }
+
+    private static async Task CheckHiddenBrowserAsync(string fixtures)
+    {
+        Microsoft.Web.WebView2.Core.CoreWebView2Environment.SetLoaderDllFolderPath(AppContext.BaseDirectory);
+        var environment = Microsoft.Web.WebView2.Core.CoreWebView2Environment.CreateAsync(
+            userDataFolder: Path.Combine(Output, "BrowserProfile"));
+        Field("_webEnvironmentTask").SetValue(window, environment);
+        var pdf = Path.Combine(AppContext.BaseDirectory, "preview.pdf");
+        await Prepare(pdf);
+        Check(View() == "PdfView", "WebView PDF opens after simulated failure: " + View() + " " + Element<TextBlock>("ErrorText").Text);
+        var model = Path.Combine(fixtures, "example.obj");
+        File.WriteAllText(model, "v 0 0 0\nv 10 0 0\nv 0 10 0\nf 1 2 3\n");
+        await Prepare(model);
+        Check(View() == "ModelView", "Hidden WebView loads OBJ: " + View() + " " + Element<TextBlock>("ErrorText").Text);
+        var browser = Element<Microsoft.Web.WebView2.Wpf.WebView2CompositionControl>("ModelWebView");
+        Check((bool)Invoke("BrowserWorkNeeded", browser)!, "Hidden model stays awake while awaiting Explorer confirmation");
+        var before = await browser.CoreWebView2.ExecuteScriptAsync("(()=>{const q=window.quickPreviewModel;document.getElementById('viewport').dispatchEvent(new Event('pointerdown')); const c=q.viewer.GetViewer().GetCamera().Clone(); c.eye.x+=2; q.viewer.GetViewer().SetCamera(c);return q.captureCamera();})()");
+        Check(before.Length > 10, "Manually moved model camera is serializable");
+        Field("_previewLoading").SetValue(window, false);
+        await (Task)Invoke("RefreshFileAsync")!;
+        var after = await browser.CoreWebView2.ExecuteScriptAsync("window.quickPreviewModel.captureCamera()");
+        Check(before == after, $"F5 restores model camera. Before {before} after {after}");
+        await Prepare(pdf);
+        Check(View() == "PdfView" && !window.IsVisible, "Reuse PDF after 3D without showing a window");
+        var book = Path.Combine(fixtures, "report.xlsx");
+        using (var package = ZipFile.Open(book, ZipArchiveMode.Create))
+        {
+            void Part(string name, string body)
+            {
+                using var output = new StreamWriter(package.CreateEntry(name).Open());
+                output.Write(body);
+            }
+            const string ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+            const string rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+            const string pkg = "http://schemas.openxmlformats.org/package/2006/relationships";
+            Part("[Content_Types].xml", "<Types xmlns='http://schemas.openxmlformats.org/package/2006/content-types'><Default Extension='rels' ContentType='application/vnd.openxmlformats-package.relationships+xml'/><Default Extension='xml' ContentType='application/xml'/></Types>");
+            Part("_rels/.rels", $"<Relationships xmlns='{pkg}'><Relationship Id='main' Target='xl/workbook.xml' Type='{rel}/officeDocument'/></Relationships>");
+            Part("xl/workbook.xml", $"<workbook xmlns='{ns}' xmlns:r='{rel}'><sheets><sheet name='Report' sheetId='1' r:id='one'/></sheets></workbook>");
+            Part("xl/_rels/workbook.xml.rels", $"<Relationships xmlns='{pkg}'><Relationship Id='one' Target='worksheets/sheet1.xml' Type='{rel}/worksheet'/></Relationships>");
+            Part("xl/worksheets/sheet1.xml", $"<worksheet xmlns='{ns}'><sheetData><row r='1'><c r='A1'><v>42</v></c></row></sheetData></worksheet>");
+        }
+        await Prepare(book);
+        Check(View() == "SpreadsheetView" && Displayed() == book,
+            "Workbook loads in the third hidden WebView: " + View() + " " + Element<TextBlock>("ErrorText").Text);
+
+        var zip = Path.Combine(fixtures, "test.zip");
+        foreach (var (a, b, target, panel) in new[]
+        {
+            (model, pdf, zip, "ArchiveView"), (zip, model, pdf, "PdfView"), (pdf, zip, model, "ModelView")
+        })
+        {
+            var first = Prepare(a);
+            await Task.Delay(18);
+            var middle = Prepare(b);
+            await Task.Delay(12);
+            await Task.WhenAll(first, middle, Prepare(target));
+            await Dispatcher.Yield(DispatcherPriority.Background);
+            Check(!window.IsVisible && View() == panel && Displayed() == target &&
+                Element<TextBlock>("FileNameText").Text == Path.GetFileName(target),
+                $"Superseded mixed requests must leave {panel} and its correct file, got {View()}");
+        }
+    }
+
+    private static void CheckSeekAndPause()
+    {
+        var slider = Element<Slider>("AudioPositionSlider");
+        var time = Element<TextBlock>("AudioTimeText");
+        var timer = (DispatcherTimer)Field("_mediaTimer").GetValue(window)!;
+        Invoke("ConfigureMedia", true, slider, time, Element<Button>("AudioPlayPauseButton"));
+        slider.Maximum = 300;
+        slider.Value = 72;
+        Check(time.Text == "1:12", "Seek updates time even without mouse input");
+        Invoke("StartMediaTimer");
+        Invoke("PlayPauseButton_Click", window, new RoutedEventArgs());
+        Check(!timer.IsEnabled, "Pause stops the 250ms timer");
+        Invoke("StartMediaTimer");
+        Invoke("HandleMediaEnded");
+        Check(!timer.IsEnabled, "End of media stops the timer");
+        Invoke("StopMedia");
+    }
+
+    private static async Task BrowserFailuresAsync()
+    {
+        var old = Element<FrameworkElement>("PdfWebView");
+        var pending = new TaskCompletionSource();
+        Field("_pdfInitializationTask").SetValue(window, pending.Task);
+        using var cancel = new CancellationTokenSource();
+        cancel.Cancel();
+        try { await (Task)Invoke("EnsureBrowserAsync", old, cancel.Token)!; }
+        catch (OperationCanceledException) { }
+        Check(ReferenceEquals(Field("_pdfInitializationTask").GetValue(window), pending.Task), "Canceling a file preserves pending browser initialization");
+        pending.SetException(new InvalidOperationException("Simulated failure"));
+        await Dispatcher.Yield(DispatcherPriority.Background);
+        Check(Field("_pdfInitializationTask").GetValue(window) is null && old != Element<FrameworkElement>("PdfWebView"),
+            "A failed browser is replaced before the next request");
+    }
+
+    private static string? Displayed()
+    {
+        var file = Field("_displayed").GetValue(window);
+        return (string?)file?.GetType().GetProperty("Path")!.GetValue(file);
+    }
+
+    private static string? View() => (Field("_visualPreviewView").GetValue(window) as FrameworkElement)?.Name;
+    private static void RenderLayout(string label, params string[] controls)
+    {
+        var type = typeof(App).Assembly.GetType("QuickPreview.ThemeService")!;
+        using var theme = (IDisposable)Activator.CreateInstance(type, nonPublic: true)!;
+        var surface = Element<Border>("WindowSurface");
+        foreach (var palette in new[] { "light", "dark" })
+        foreach (var width in new[] { 520, 1040 })
+        foreach (var scale in new[] { 1d, 1.25 })
+        {
+            Environment.SetEnvironmentVariable("QUICKPREVIEW_TEST_THEME", palette);
+            type.GetMethod("ApplyTheme", Flags)!.Invoke(theme, null);
+            var targets = new[] { "SearchBox", "FileNameText", "FileMetaText", "OpenFileButton", "RevealInFolderButton", "SearchCount" };
+            var originals = targets.Select(name => Element<FrameworkElement>(name)).Select(control =>
+                (Control: control, Original: (double)control.GetValue(Control.FontSizeProperty))).ToList();
+            foreach (var (element, size) in originals) element.SetCurrentValue(Control.FontSizeProperty, size * scale);
+            var area = new Size(width, 420);
+            window.Width = width;
+            window.Height = area.Height;
+            window.UpdateLayout();
+            surface.Measure(area);
+            surface.Arrange(new Rect(area));
+            if (label == "comparison")
+            {
+                Invoke("FitComparison");
+                surface.Measure(area);
+                surface.Arrange(new Rect(area));
+                foreach (var name in new[] { "FirstPicture", "SecondPicture" })
+                {
+                    var picture = Element<Image>(name);
+                    var canvas = (Canvas)picture.Parent;
+                    canvas.InvalidateMeasure();
+                    canvas.Measure(canvas.RenderSize);
+                    canvas.Arrange(System.Windows.Controls.Primitives.LayoutInformation.GetLayoutSlot(canvas));
+                    var actual = picture.TransformToAncestor(canvas).TransformBounds(new Rect(picture.RenderSize));
+                    Check(Math.Abs(actual.Left + actual.Width / 2 - canvas.ActualWidth / 2) <= 1 &&
+                        Math.Abs(actual.Top + actual.Height / 2 - canvas.ActualHeight / 2) <= 1 &&
+                        actual.Width > 0 && actual.Width <= canvas.ActualWidth + 1 && actual.Height <= canvas.ActualHeight + 1,
+                        $"Centered and fully fitted {name} {width} {scale}");
+                }
+            }
+            var bounds = controls.Select(name => Element<FrameworkElement>(name))
+                .Select(control => control.TransformToAncestor(surface).TransformBounds(new Rect(control.RenderSize))).ToArray();
+            Check(bounds.All(b => b.Width > 0 && b.Left >= 0 && b.Right <= width + 1 &&
+                Math.Abs(b.Top - bounds[0].Top) <= 1 && Math.Abs(b.Bottom - bounds[0].Bottom) <= 1),
+                $"Control alignment {label} {width} {scale} {palette}: {string.Join(", ", bounds)}");
+            Check(bounds.Zip(bounds.Skip(1)).All(pair => pair.First.Right <= pair.Second.Left + 1), "No overlapping controls");
+            var bitmap = new RenderTargetBitmap(width, 420, 96, 96, PixelFormats.Pbgra32);
+            bitmap.Render(surface);
+            var encoder = new PngBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(bitmap));
+            using var output = File.Create(Path.Combine(Output, $"{label}-{palette}-{width}-{(int)(100 * scale)}.png"));
+            encoder.Save(output);
+            foreach (var (element, size) in originals) element.SetCurrentValue(Control.FontSizeProperty, size);
+        }
+    }
+
+    private static void WriteImage(string path, Color color)
+    {
+        var pixels = new byte[260 * 180 * 4];
+        for (var index = 0; index < pixels.Length; index += 4)
+        {
+            pixels[index] = color.B; pixels[index + 1] = color.G; pixels[index + 2] = color.R; pixels[index + 3] = 255;
+        }
+        var bitmap = BitmapSource.Create(260, 180, 96, 96, PixelFormats.Bgra32, null, pixels, 260 * 4);
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(bitmap));
+        using var output = File.Create(path);
+        encoder.Save(output);
+    }
+}

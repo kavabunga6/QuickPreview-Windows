@@ -4,6 +4,8 @@
     <UseWPF>true</UseWPF><PlatformTarget>x64</PlatformTarget><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../FolderPreviewService.cs" Link="FolderPreviewService.cs" />
+    <Compile Include="../../ZipDirectoryGuard.cs" Link="ZipDirectoryGuard.cs" />
     <Compile Include="../../ModelPreviewService.cs" Link="ModelPreviewService.cs" />
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4078.44" GeneratePathProperty="true" />
     <Content Include="../../assets/model-viewer/**/*" Link="assets/model-viewer/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />

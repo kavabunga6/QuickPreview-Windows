@@ -8,17 +8,36 @@ internal sealed record FolderPreviewEntry(string Name, bool IsDirectory, long? S
 internal sealed record FolderListing(IReadOnlyList<FolderPreviewEntry> Entries, bool IsTruncated, string? Error = null);
 internal sealed record PreviewPathInfo(bool Exists, bool IsDirectory, long Length, DateTime LastWriteTime);
 
-/// <summary>One bounded filesystem reader. A blocked SMB MoveNext cannot accumulate abandoned workers.</summary>
+/// <summary>Bounded readers separated by operation and path type. A blocked SMB MoveNext cannot accumulate abandoned workers.</summary>
 internal static class FolderPreviewService
 {
     private const int MaximumEntries = 4096;
     private static readonly TimeSpan ScanBudget = TimeSpan.FromMilliseconds(1500);
     private static readonly TimeSpan WaitBudget = TimeSpan.FromSeconds(2);
-    private static readonly SemaphoreSlim Gate = new(1, 1);
+    private static readonly SemaphoreSlim Local = new(1, 1);
+    private static readonly SemaphoreSlim Remote = new(1, 1);
+    private static readonly SemaphoreSlim DirectoryScan = new(1, 1);
+    private static readonly SemaphoreSlim LocalProbe = new(1, 1);
+    private static readonly SemaphoreSlim RemoteProbe = new(1, 1);
+    private static readonly SemaphoreSlim LocalModel = new(2, 2);
+    private static readonly SemaphoreSlim RemoteModel = new(1, 1);
+
+    // Check the DOS drive mapping without asking a potentially offline device
+    // for a volume label, free space, attributes, or a connection.
+    internal static bool IsLocalPath(string path)
+    {
+        if (path.Length < 3 || !char.IsLetter(path[0]) || path[1] != ':' || path[2] is not ('\\' or '/')) return false;
+        var mapping = new System.Text.StringBuilder(512);
+        return QueryDosDevice(path[..2], mapping, mapping.Capacity) != 0 &&
+            mapping.ToString().StartsWith(@"\Device\HarddiskVolume", StringComparison.OrdinalIgnoreCase);
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint QueryDosDevice(string name, System.Text.StringBuilder path, int length);
 
     internal static Task<FolderListing> LoadAsync(string path, CancellationToken token) =>
         RunBoundedAsync(workerToken => ReadFolder(path, workerToken),
-            new FolderListing(Array.Empty<FolderPreviewEntry>(), true, "Содержимое папки временно недоступно. Откройте её в Проводнике."), token);
+            new FolderListing(Array.Empty<FolderPreviewEntry>(), true, "Содержимое папки временно недоступно. Откройте её в Проводнике."), token, path: path, directory: true);
 
     internal static Task<PreviewPathInfo?> ReadPathInfoAsync(string path, CancellationToken token) =>
         RunBoundedAsync<PreviewPathInfo?>(workerToken =>
@@ -37,43 +56,44 @@ internal static class FolderPreviewService
             }
             catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
             { return new(false, false, 0, DateTime.MinValue); }
-        }, null, token);
+        }, null, token, path: path);
 
     internal static async Task<IReadOnlyList<string>> NavigationAsync(string path, CancellationToken token)
     {
         var parent = Path.GetDirectoryName(path);
         if (string.IsNullOrWhiteSpace(parent)) return new[] { path };
-        return await RunBoundedAsync(workerToken => ReadNavigation(parent, path, workerToken), (IReadOnlyList<string>)new[] { path }, token);
+        return await RunBoundedAsync(workerToken => ReadNavigation(parent, path, workerToken), (IReadOnlyList<string>)new[] { path }, token, path: path, directory: true);
     }
 
     internal static async Task<T> RunBoundedAsync<T>(Func<CancellationToken, T> action, T unavailable,
-        CancellationToken token, TimeSpan? waitBudget = null)
+        CancellationToken token, TimeSpan? waitBudget = null, string? path = null, bool auxiliary = false,
+        bool directory = false, bool model = false)
     {
         token.ThrowIfCancellationRequested();
+        var local = path is null || IsLocalPath(path);
+        var gate = auxiliary ? (local ? LocalProbe : RemoteProbe) :
+            model ? (local ? LocalModel : RemoteModel) :
+            !local ? Remote : directory ? DirectoryScan : Local;
         var timeout = waitBudget ?? WaitBudget;
-        if (!await Gate.WaitAsync(timeout, token).ConfigureAwait(false)) return unavailable;
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
+        cancellation.CancelAfter(timeout);
         var workerToken = cancellation.Token;
-        var task = Task.Run(() => action(workerToken), CancellationToken.None);
-        try { return await task.WaitAsync(timeout, token).ConfigureAwait(false); }
-        catch (TimeoutException) { cancellation.Cancel(); return unavailable; }
-        finally
+        try
         {
-            cancellation.Cancel();
-            // Directory enumeration/metadata may be stuck inside an OS call.
-            // Hold the gate until that actual call exits, not just until the UI's
-            // wait is canceled. Subsequent requests wait asynchronously and time out.
-            if (task.IsCompleted)
-            {
-                _ = task.Exception;
-                Gate.Release();
-            }
-            else _ = task.ContinueWith(completed =>
+            await gate.WaitAsync(workerToken).ConfigureAwait(false);
+            Task<T> task;
+            try { task = Task.Run(() => action(workerToken), CancellationToken.None); }
+            catch { gate.Release(); throw; }
+            // Only the actual system call returning can release its slot.
+            _ = task.ContinueWith(completed =>
             {
                 _ = completed.Exception;
-                Gate.Release();
+                gate.Release();
             }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            return await task.WaitAsync(workerToken).ConfigureAwait(false);
         }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested && workerToken.IsCancellationRequested)
+        { return unavailable; }
     }
 
     private static FolderListing ReadFolder(string path, CancellationToken token)

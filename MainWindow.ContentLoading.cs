@@ -4,9 +4,7 @@ namespace QuickPreview;
 
 public partial class MainWindow
 {
-    internal bool IsFolderListFocused => FolderView.IsVisible && FolderEntriesList.IsKeyboardFocusWithin;
-
-    private sealed record FolderPreviewRow(string Name, string Kind, string Size);
+    private sealed record FolderPreviewRow(string Name, string Kind, string Size, bool IsDirectory);
 
     private async Task LoadNativeImageAsync(string path, CancellationToken token)
     {
@@ -32,7 +30,7 @@ public partial class MainWindow
         // Plain metadata only: no full paths, commands, Shell icons or thumbnails.
         FolderEntriesList.ItemsSource = listing.Entries.Select(entry => new FolderPreviewRow(
             entry.Name, entry.IsDirectory ? "Папка" : "Файл",
-            entry.IsDirectory ? "—" : entry.Size is { } bytes ? FormatFileSize(bytes) : "—")).ToArray();
+            entry.IsDirectory ? "—" : entry.Size is { } bytes ? FormatFileSize(bytes) : "—", entry.IsDirectory)).ToArray();
         FolderStatusText.Text = listing.Error ?? (listing.IsTruncated
             ? $"Показано элементов: {listing.Entries.Count:N0} · Список ограничен"
             : $"Элементов: {listing.Entries.Count:N0}");

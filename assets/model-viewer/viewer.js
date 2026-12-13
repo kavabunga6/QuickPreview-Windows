@@ -216,7 +216,28 @@
           edges.disabled = triangles > limits.maxEdgeTriangles;
           edges.title = edges.disabled ? 'Рёбра отключены для сложной модели, чтобы не задерживать предпросмотр.' : '';
           document.getElementById('stats').textContent = triangles.toLocaleString('ru-RU') + ' треугольников';
-          window.quickPreviewModel = { viewer, triangles, meshes };
+          window.quickPreviewModel = {
+            viewer, triangles, meshes,
+            captureCamera() {
+              return fitMode ? null : viewer.GetViewer().GetCamera();
+            },
+            restoreCamera(saved) {
+              if (!saved || disposed) return;
+              const native = viewer.GetViewer();
+              const camera = native.GetCamera();
+              for (const point of ['eye', 'center', 'up']) {
+                for (const axis of ['x', 'y', 'z']) {
+                  const value = saved[point]?.[axis];
+                  if (!Number.isFinite(value)) return;
+                  camera[point][axis] = value;
+                }
+              }
+              if (Number.isFinite(saved.fov)) camera.fov = saved.fov;
+              fitMode = false;
+              native.SetCamera(camera);
+              requestRender();
+            }
+          };
           requestResize();
           requestRender();
           post({ type: 'loaded', triangles, meshes });

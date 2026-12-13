@@ -28,9 +28,9 @@ internal static class SourcePreviewService
     public static bool IsCandidate(string path) => Candidates.Contains(Path.GetExtension(path));
 
     public static Task<bool> CanShowAsync(string path, CancellationToken token = default) =>
-        Task.Run(() => CanShowCoreAsync(path, token), token);
+        FolderPreviewService.RunBoundedAsync(ct => CanShow(path, ct), false, token, path: path, auxiliary: true);
 
-    private static async Task<bool> CanShowCoreAsync(string path, CancellationToken token)
+    private static bool CanShow(string path, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var extension = Path.GetExtension(path);
@@ -38,7 +38,7 @@ internal static class SourcePreviewService
         try
         {
             using var source = OpenSource(path);
-            var bytes = await ReadAtMostAsync(source.Stream, SniffBytes, token).ConfigureAwait(false);
+            var bytes = ReadAtMost(source.Stream, SniffBytes, token);
             token.ThrowIfCancellationRequested();
             return IsReadableSource(bytes, extension, source.Length);
         }
@@ -46,17 +46,19 @@ internal static class SourcePreviewService
         { return false; }
     }
 
-    public static Task<SourcePreviewResult> LoadAsync(string path, CancellationToken token = default) =>
-        Task.Run(() => LoadCoreAsync(path, token), token);
+    public static async Task<SourcePreviewResult> LoadAsync(string path, CancellationToken token = default) =>
+        await FolderPreviewService.RunBoundedAsync<SourcePreviewResult?>(ct => Load(path, ct), null, token,
+            path: path, auxiliary: true).ConfigureAwait(false)
+        ?? throw new IOException("Истекло время ожидания исходного текста.");
 
-    private static async Task<SourcePreviewResult> LoadCoreAsync(string path, CancellationToken token)
+    private static SourcePreviewResult Load(string path, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var extension = Path.GetExtension(path);
         if (!IsCandidate(path) || BinaryOnly.Contains(extension))
             throw new NotSupportedException("У этого формата нет текстового представления.");
         using var source = OpenSource(path);
-        var bytes = await ReadAtMostAsync(source.Stream, MaxPreviewBytes + 1, token).ConfigureAwait(false);
+        var bytes = ReadAtMost(source.Stream, MaxPreviewBytes + 1, token);
         token.ThrowIfCancellationRequested();
         var truncated = bytes.Length > MaxPreviewBytes || source.Length > MaxPreviewBytes;
         if (bytes.Length > MaxPreviewBytes) Array.Resize(ref bytes, MaxPreviewBytes);
@@ -95,13 +97,14 @@ internal static class SourcePreviewService
         return true;
     }
 
-    private static async Task<byte[]> ReadAtMostAsync(Stream stream, int limit, CancellationToken token)
+    private static byte[] ReadAtMost(Stream stream, int limit, CancellationToken token)
     {
         var bytes = new byte[limit];
         var length = 0;
         while (length < limit)
         {
-            var count = await stream.ReadAsync(bytes.AsMemory(length, limit - length), token).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+            var count = stream.Read(bytes, length, Math.Min(64 * 1024, limit - length));
             if (count == 0) break;
             length += count;
         }
@@ -112,7 +115,7 @@ internal static class SourcePreviewService
     private static SourceInput OpenSource(string path)
     {
         var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete,
-            bufferSize: SniffBytes, useAsync: true);
+            bufferSize: SniffBytes, useAsync: false);
         try
         {
             var extension = Path.GetExtension(path);
@@ -122,6 +125,7 @@ internal static class SourcePreviewService
             {
                 if (file.Length > MaxContainerBytes)
                     throw new NotSupportedException("Контейнер модели слишком большой для текстового предпросмотра.");
+                ZipDirectoryGuard.Check(file, 20_000);
                 var zip = new ZipArchive(file, ZipArchiveMode.Read);
                 try
                 {

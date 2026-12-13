@@ -37,9 +37,6 @@ pub(super) fn read(path: &Path) -> Result<serde_json::Value> {
     if output.text.trim().is_empty() {
         output.line("В документе нет доступного текста.");
     }
-    if output.truncated {
-        output.push("\n… Показана часть содержимого.");
-    }
     Ok(text_payload(
         path,
         output.text.trim().to_owned(),
@@ -48,6 +45,40 @@ pub(super) fn read(path: &Path) -> Result<serde_json::Value> {
         false,
     ))
 }
+
+// Decode exactly once. A URI escape may encode a filename character, but
+// never a separator, scheme, control character or navigation segment.
+fn epub_path(owner: &str, href: &str) -> Result<String> {
+    let path = href.split('#').next().unwrap_or("");
+    if path.is_empty() || path.starts_with("//") || path.contains('?') {
+        return Err(invalid());
+    }
+    let mut decoded = Vec::new();
+    for segment in path.split('/') {
+        let mut bytes = segment.bytes();
+        let mut part = Vec::with_capacity(segment.len());
+        while let Some(b) = bytes.next() {
+            if b == b'%' {
+                let mut digit = || (bytes.next()? as char).to_digit(16);
+                let high = digit().ok_or_else(invalid)?;
+                let low = digit().ok_or_else(invalid)?;
+                part.push((high * 16 + low) as u8);
+            } else {
+                part.push(b);
+            }
+        }
+        let part = String::from_utf8(part).map_err(|_| invalid())?;
+        if part.contains(['/', '\\', ':'])
+            || part.chars().any(char::is_control)
+            || (part != segment && matches!(part.as_str(), "." | ".."))
+        {
+            return Err(invalid());
+        }
+        decoded.push(part);
+    }
+    resolve(owner, &decoded.join("/"))
+}
+
 fn epub(path: &Path, output: &mut TextBuffer) -> Result<usize> {
     let mut package = Package::open(path)?;
     let container = package.read("META-INF/container.xml")?;
@@ -56,7 +87,7 @@ fn epub(path: &Path, output: &mut TextBuffer) -> Result<usize> {
         .descendants()
         .find(|n| n.is_element() && n.tag_name().name() == "rootfile")
         .ok_or_else(invalid)?;
-    let main = resolve("", attr(root, "full-path"))?;
+    let main = epub_path("", attr(root, "full-path"))?;
     let text = package.read(&main)?;
     let document = xml(&text)?;
     let mut parts = std::collections::HashMap::new();
@@ -68,7 +99,7 @@ fn epub(path: &Path, output: &mut TextBuffer) -> Result<usize> {
             attr(item, "media-type"),
             "application/xhtml+xml" | "text/html"
         ) {
-            if let Ok(part) = resolve(&main, attr(item, "href").split('#').next().unwrap_or("")) {
+            if let Ok(part) = epub_path(&main, attr(item, "href")) {
                 if package.contains(&part) {
                     parts.insert(attr(item, "id").to_owned(), part);
                 }
@@ -96,20 +127,19 @@ fn epub(path: &Path, output: &mut TextBuffer) -> Result<usize> {
             continue;
         }
         let Some(part) = parts.get(attr(item, "idref")) else {
+            output.truncated = true;
             continue;
         };
-        if count >= 100 {
+        if count >= 100 || output.omit_if_full() {
             output.truncated = true;
             break;
         }
         count += 1;
         let text = package.read(part)?;
         output.line(&format!("Глава {count}"));
-        output.line(&html_text(&text));
+        append_html(&text, output);
         output.line("");
-        if output.full() {
-            break;
-        }
+        output.line("");
     }
     if count == 0 {
         return Err(WorkerError::Unsupported(
@@ -178,7 +208,7 @@ fn eml(path: &Path, output: &mut TextBuffer) -> Result<usize> {
                 return Ok(None);
             }
             if mail.ctype.mimetype == "text/html" {
-                return Ok(Some(html_text(&mail.get_body().map_err(|_| invalid())?)));
+                return Ok(Some(mail.get_body().map_err(|_| invalid())?));
             }
             for child in &mail.subparts {
                 if let Some(value) = html(child, depth + 1)? {
@@ -188,7 +218,7 @@ fn eml(path: &Path, output: &mut TextBuffer) -> Result<usize> {
             Ok(None)
         }
         if let Some(text) = html(&message, 0)? {
-            output.push(&text);
+            append_html(&text, output);
         }
     }
     let mut count = 0;
@@ -276,7 +306,7 @@ fn msg(path: &Path, output: &mut TextBuffer) -> Result<usize> {
             }
             let mut bytes = Vec::new();
             stream.take(8 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
-            output.push(&html_text(&decode(&bytes)));
+            append_html(&decode(&bytes), output);
             has_body = true;
         }
     }
@@ -462,12 +492,12 @@ fn cards(path: &Path, output: &mut TextBuffer, calendar: bool) -> Result<usize> 
             } else {
                 unescape_card(&value, matches!(name.as_str(), "N" | "ADR" | "ORG"))
             };
-        output.field(label, &value);
-        shown += 1;
-        if output.full() || shown > 15_000 {
+        if shown >= 15_000 || output.omit_if_full() {
             output.truncated = true;
             break;
         }
+        output.field(label, &value);
+        shown += 1;
     }
     if records == 0 {
         return Err(invalid());
@@ -567,12 +597,11 @@ fn base64(value: &str) -> Option<Vec<u8>> {
     }
     Some(output)
 }
-pub(super) fn html_text(html: &str) -> String {
-    let mut output = TextBuffer::new();
+fn append_html(html: &str, output: &mut TextBuffer) {
     let mut at = 0;
     let mut suppressed: Vec<String> = Vec::new();
     let bytes = html.as_bytes();
-    while at < bytes.len() && !output.full() {
+    while at < bytes.len() {
         if bytes[at] == b'<' {
             let Some(end) = html[at..].find('>') else {
                 break;
@@ -621,6 +650,9 @@ pub(super) fn html_text(html: &str) -> String {
         } else {
             let end = html[at..].find('<').map(|n| at + n).unwrap_or(html.len());
             if suppressed.is_empty() {
+                if output.omit_if_full() {
+                    break;
+                }
                 let decoded = html[at..end]
                     .replace("&nbsp;", " ")
                     .replace("&lt;", "<")
@@ -633,7 +665,6 @@ pub(super) fn html_text(html: &str) -> String {
             at = end;
         }
     }
-    output.text
 }
 fn rtf(path: &Path, output: &mut TextBuffer) -> Result<()> {
     let (bytes, truncated) = read_file(path, 8 * 1024 * 1024)?;
@@ -656,15 +687,24 @@ fn rtf(path: &Path, output: &mut TextBuffer) -> Result<()> {
     let mut at = 0;
     let mut fallback = 0;
     let mut units = Vec::new();
-    fn codepoint(byte: u8, page: u16) -> Vec<u16> {
-        let encoding = if page == 1251 {
-            encoding_rs::WINDOWS_1251
-        } else {
-            encoding_rs::WINDOWS_1252
+    fn codepoint(byte: u8, page: u16) -> u16 {
+        if byte.is_ascii() {
+            return u16::from(byte);
+        }
+        // Only single-byte encodings are admitted by the control word parser.
+        let encoding = match page {
+            1251 => encoding_rs::WINDOWS_1251,
+            1252 => encoding_rs::WINDOWS_1252,
+            _ => unreachable!(),
         };
-        encoding.decode(&[byte]).0.encode_utf16().collect()
+        encoding
+            .decode(&[byte])
+            .0
+            .encode_utf16()
+            .next()
+            .unwrap_or(0xfffd)
     }
-    while at < bytes.len() && units.len() < MAX_CHARS {
+    while at < bytes.len() && units.len() <= MAX_CHARS {
         let b = bytes[at];
         at += 1;
         match b {
@@ -704,7 +744,7 @@ fn rtf(path: &Path, output: &mut TextBuffer) -> Result<()> {
                     } else if !state.skip {
                         if let Ok(hex) = std::str::from_utf8(hex) {
                             if let Ok(value) = u8::from_str_radix(hex, 16) {
-                                units.extend(codepoint(value, state.codepage));
+                                units.push(codepoint(value, state.codepage));
                             }
                         }
                     }
@@ -743,7 +783,10 @@ fn rtf(path: &Path, output: &mut TextBuffer) -> Result<()> {
                     "fonttbl" | "colortbl" | "stylesheet" | "info" | "pict" | "object"
                     | "header" | "footer" | "fldinst" => state.skip = true,
                     "uc" => state.uc = (number.max(0) as usize).min(16),
-                    "ansicpg" => state.codepage = number as u16,
+                    "ansicpg" if matches!(number, 1251 | 1252) => state.codepage = number as u16,
+                    "ansicpg" | "mac" | "pc" | "pca" | "cpg" => {
+                        return Err(WorkerError::Unsupported("RTF requires another code page"))
+                    }
                     "u" if !state.skip => {
                         units.push(number as u16);
                         fallback = state.uc;
@@ -764,14 +807,59 @@ fn rtf(path: &Path, output: &mut TextBuffer) -> Result<()> {
                 if fallback > 0 {
                     fallback -= 1;
                 } else if !state.skip {
-                    units.extend(codepoint(b, state.codepage));
+                    units.push(codepoint(b, state.codepage));
                 }
             }
         }
     }
-    if at < bytes.len() {
-        output.truncated = true;
-    }
+    output.truncated |= at < bytes.len();
     output.push(&String::from_utf16_lossy(&units));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn epub_resolves_uri_segments_once() {
+        let owner = "OEBPS/book.opf";
+        assert_eq!(
+            epub_path(owner, "Chapter%201.xhtml#sec").unwrap(),
+            "OEBPS/Chapter 1.xhtml"
+        );
+        assert_eq!(
+            epub_path(owner, "../%D0%93%2B%2520.xhtml").unwrap(),
+            "Г+%20.xhtml"
+        );
+        for bad in [
+            "%2e%2e/x",
+            ".%2E/x",
+            "a%2fb",
+            "a%5cb",
+            "a%00b",
+            "a%3Ab",
+            "a%zz",
+            "a%ff",
+            "a%",
+            "//example",
+            "https://example",
+            "../../escape",
+        ] {
+            assert!(epub_path(owner, bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn html_content_after_exact_limit_is_flagged() {
+        let mut text = TextBuffer::new();
+        append_html(
+            &format!("<span>{}</span>", "я".repeat(MAX_CHARS)),
+            &mut text,
+        );
+        assert!(!text.truncated);
+        append_html("<p>more</p>", &mut text);
+        assert!(text.truncated);
+        assert_eq!(text.text.chars().count(), MAX_CHARS);
+    }
 }

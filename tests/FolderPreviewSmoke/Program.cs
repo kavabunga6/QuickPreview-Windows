@@ -47,10 +47,10 @@ internal static class Program
         Directory.CreateDirectory(output); Directory.CreateDirectory(folder); Directory.CreateDirectory(empty);
         for (var index = 0; index < 70; index++) File.WriteAllText(Path.Combine(folder, $"File {index:000}.txt"), "Original folder fixture " + index);
         foreach (var name in new[] { "Folder A", "Folder B", "Folder C" }) Directory.CreateDirectory(Path.Combine(folder, name));
-        var marker = Path.Combine(fixtures, "command-must-never-run.marker");
-        if (File.Exists(marker)) throw new InvalidOperationException("Own command marker already exists; use a clean test fixture directory");
         var command = Path.Combine(folder, "Do not run.cmd");
-        File.WriteAllText(command, "@echo off\r\necho unexpected-execution>\"" + marker + "\"\r\n");
+        File.WriteAllText(command, "rem Local command preview fixture\r\n");
+        var shortcut = Path.Combine(folder, "Shortcut.lnk");
+        File.WriteAllText(shortcut, "Fixture with a blocked extension");
         var commandHash = Hash(command);
         File.WriteAllText(Path.Combine(folder, "zzzz Last original row with a deliberately long filename.txt"), "Last row must remain reachable by scrolling.");
         var expectedNames = Directory.EnumerateFileSystemEntries(folder).Select(Path.GetFileName).OrderBy(name => name, StringComparer.OrdinalIgnoreCase).ToArray();
@@ -59,6 +59,9 @@ internal static class Program
         File.WriteAllText(svg, "<svg xmlns='http://www.w3.org/2000/svg' width='320' height='180'><rect width='320' height='180' rx='16' fill='#527fa9'/><circle cx='220' cy='80' r='45' fill='#e9cf89'/></svg>");
 
         var window = new MainWindow(); app.MainWindow = window;
+        var launches = 0;
+        typeof(MainWindow).GetField("_launch", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(window, new Func<ProcessStartInfo, Process?>(_ => { launches++; return null; }));
         var themeType = typeof(App).Assembly.GetType("QuickPreview.ThemeService", true)!;
         using var theme = (IDisposable)Activator.CreateInstance(themeType, nonPublic: true)!;
         themeType.GetMethod("RegisterWindow")!.Invoke(theme, new object[] { window });
@@ -70,13 +73,16 @@ internal static class Program
             Check(list.Items.Count == expectedNames.Length && list.Items.Count > 24, "All own folder entries beyond the previous 24-row limit are present");
             var actualNames = list.Items.Cast<object>().Select(item => Value(item, "Name")).OrderBy(name => name, StringComparer.OrdinalIgnoreCase).ToArray();
             Check(actualNames.SequenceEqual(expectedNames), "Folder rows preserve the complete original entry names");
-            Check(list.Items.Cast<object>().All(item => item.GetType().GetProperties(BindingFlags.Instance | BindingFlags.Public)
-                    .All(property => property.PropertyType == typeof(string))) &&
-                  list.Items.Cast<object>().All(item => new[] { "Name", "Kind", "Size" }.All(name => item.GetType().GetProperty(name)?.GetValue(item) is string)),
-                "Rows contain only read-only display strings, with no executable paths or commands");
+            Check(list.Items.Cast<object>().All(item =>
+                item.GetType().GetProperties(BindingFlags.Instance | BindingFlags.Public)
+                    .All(property => property.Name is "Name" or "Kind" or "Size" or "IsDirectory") &&
+                new[] { "Name", "Kind", "Size" }.All(name => item.GetType().GetProperty(name)?.GetValue(item) is string) &&
+                item.GetType().GetProperty("IsDirectory")?.GetValue(item) is bool isDirectory &&
+                isDirectory == Directory.Exists(Path.Combine(folder, Value(item, "Name")))),
+                "Folder rows expose only labels and the directory flag, with no executable paths or commands");
             Check(VirtualizingPanel.GetIsVirtualizing(list) && ScrollViewer.GetCanContentScroll(list), "Folder list retains virtualization and content scrolling");
-            Check(Control<Border>(window, "RepresentationBar").Visibility == Visibility.Collapsed && !Control<Border>(window, "RepresentationBar").IsEnabled,
-                "Folder hides its unavailable representation switcher");
+            Check(Control<Border>(window, "RepresentationBar").IsVisible && !Control<Border>(window, "RepresentationBar").IsEnabled,
+                "Folder keeps its unavailable representation switcher visible and disabled");
 
             foreach (var themeName in new[] { "light", "dark" })
             {
@@ -116,7 +122,7 @@ internal static class Program
                         var close = Bounds(Control<Button>(window, "ClosePreviewButton"), window);
                         var header = Bounds(Control<Border>(window, "HeaderChrome"), window);
                         Check(Math.Abs(close.Top + close.Height / 2 - header.Top - header.Height / 2) <= 1,
-                            scenario + ": close control stays vertically aligned without the hidden switcher");
+                            scenario + ": close control stays aligned with the disabled switcher");
                         Capture(window, Path.Combine(output, scenario + "-bottom.png"));
                         Measurements.Add(new { Scenario = scenario, Items = list.Items.Count, RealizedAtTop = realizedAtTop,
                             ScrollableHeight = scroll.ScrollableHeight, LastOffset = scroll.VerticalOffset,
@@ -126,41 +132,72 @@ internal static class Program
                 }
             }
 
-            var commandRow = list.Items.Cast<object>().Single(item => Value(item, "Name") == Path.GetFileName(command));
-            list.ScrollIntoView(commandRow); await SettleAsync(window);
-            var commandContainer = (ListViewItem)list.ItemContainerGenerator.ContainerFromItem(commandRow);
-            list.SelectedItem = commandRow; window.Activate(); commandContainer.Focus(); Keyboard.Focus(commandContainer);
-            Check(list.IsKeyboardFocusWithin, "Own CMD row receives list keyboard focus for interaction checks");
-            Check((bool)typeof(MainWindow).GetProperty("IsFolderListFocused", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window)!,
-                "Main window recognizes folder-list focus");
-            Check((bool)Hook.GetMethod("PreviewControlNeedsArrowKeys", BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, null)!,
-                "Global shortcut hook yields Space and arrows to the focused native folder list");
-            commandContainer.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left)
-                { RoutedEvent = System.Windows.Controls.Control.MouseDoubleClickEvent, Source = commandContainer });
-            RaiseKey(commandContainer, Key.Enter);
-            RaiseKey(commandContainer, Key.Space);
-            await Task.Delay(350);
-            Check(!File.Exists(marker) && Hash(command) == commandHash, "Double click, Enter and Space never execute or modify the selected CMD file");
-            Check(window.IsVisible && (string?)typeof(MainWindow).GetField("_currentPath", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window) == folder,
-                "Folder row interactions leave the preview on its root folder");
+            async Task<ListViewItem> SelectRowAsync(string path)
+            {
+                var row = list.Items.Cast<object>().Single(item => Value(item, "Name") == Path.GetFileName(path));
+                list.SelectedItem = row;
+                list.ScrollIntoView(row);
+                await SettleAsync(window);
+                return (ListViewItem)list.ItemContainerGenerator.ContainerFromItem(row);
+            }
+            var directory = await SelectRowAsync(Path.Combine(folder, "Folder A"));
+            RaiseKey(directory, Key.Enter);
+            Check(list.IsVisible && !Control<Button>(window, "BrowseButton").IsVisible,
+                "Selecting a directory keeps the current folder and offers no automatic descent");
+            var blocked = await SelectRowAsync(shortcut);
+            RaiseKey(blocked, Key.Enter);
+            await WaitAsync(() => Control<TextBlock>(window, "FolderStatusText").Text.Contains("недоступен"),
+                "Blocked shortcut status");
+            Check(list.IsVisible && launches == 0, "Shortcut rows never launch a command or resolve a target");
+
+            var keyPolicy = Hook.GetMethod("PreviewControlOwnsKey", BindingFlags.Static | BindingFlags.NonPublic)!;
+            foreach (var useKeyboard in new[] { true, false })
+            {
+                var row = await SelectRowAsync(command);
+                foreach (var key in new[] { Key.Space, Key.Down, Key.Up })
+                    Check((bool)keyPolicy.Invoke(null, new object[] { key, row })!,
+                        "Folder row owns " + key + " without transferring keyboard focus");
+                Check(Control<Button>(window, "BrowseButton").IsVisible && list.IsVisible,
+                    "Selecting a file merely offers a nested preview");
+                if (useKeyboard) RaiseKey(row, Key.Enter);
+                else
+                {
+                    // MouseDoubleClick is a direct event on each control.
+                    // Route it to the list with the selected item as the source.
+                    list.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left)
+                        { RoutedEvent = System.Windows.Controls.Control.MouseDoubleClickEvent, Source = row });
+                }
+                await WaitAsync(() => Control<FrameworkElement>(window, "TextView").IsVisible &&
+                    Control<TextBox>(window, "PreviewText").Text.Contains("Local command preview fixture"),
+                    useKeyboard ? "Enter preview" : "Double-click preview");
+                Check(Control<TextBlock>(window, "FileNameText").Text == Path.GetFileName(command) &&
+                      !Control<Button>(window, "PinFileButton").IsEnabled && launches == 0 &&
+                      Hash(command) == commandHash, "Nested preview reads the selected fixture without Shell actions or edits");
+                RaiseKey(window, Key.Back);
+                await WaitAsync(() => list.IsVisible && list.SelectedItem is { } selected &&
+                    Value(selected, "Name") == Path.GetFileName(command), "Backspace restores the same row");
+                Check(window.IsVisible && list.Items.Count == expectedNames.Length && launches == 0,
+                    "Backspace returns to the complete folder without a Shell action");
+            }
 
             await ShowAsync(window, empty);
             Check(Control<ListView>(window, "FolderEntriesList").Items.Count == 0 && Control<TextBlock>(window, "FolderEmptyText").IsVisible,
                 "Empty folder has a truthful visible empty state");
             Capture(window, Path.Combine(output, "folder-empty.png"));
             await ShowAsync(window, png);
-            Check(Control<Border>(window, "RepresentationBar").Visibility == Visibility.Collapsed && !Control<TabControl>(window, "PreviewTabs").IsEnabled,
-                "PNG hides the unavailable eye/list switcher rather than showing disabled actions");
+            Check(Control<Border>(window, "RepresentationBar").IsVisible && !Control<TabControl>(window, "PreviewTabs").IsEnabled,
+                "PNG keeps the disabled switcher visible");
             await ShowAsync(window, svg);
             var bar = Control<Border>(window, "RepresentationBar");
             var tabs = Control<TabControl>(window, "PreviewTabs");
-            Check(bar.IsVisible && bar.IsEnabled && tabs.IsEnabled, "Valid SVG reveals enabled visual/source controls");
+            await WaitAsync(() => bar.IsVisible && bar.IsEnabled && tabs.IsEnabled, "SVG source probe");
+            Check(true, "Valid SVG enables the visual/source switcher");
             tabs.SelectedIndex = 1;
             await WaitAsync(() => Control<FrameworkElement>(window, "SourceView").IsVisible && Control<TextBox>(window, "SourcePreviewText").Text.Contains("<svg", StringComparison.Ordinal), "SVG source representation");
             Check(true, "SVG source switch reveals the original source text");
             tabs.SelectedIndex = 0; await SettleAsync(window);
             Check(Control<FrameworkElement>(window, "ImageView").IsVisible && bar.IsVisible, "SVG can return to its existing visual preview");
-            Check(!File.Exists(marker), "Own command marker remains absent after all preview scenarios");
+            Check(launches == 0, "All folder scenarios complete without launching a Shell command");
         }
         finally
         {

@@ -17,8 +17,8 @@ public partial class MainWindow
         // A retained image can have an old viewport/scrollbar layout while the
         // next orientation changes the window. Fit against its final client
         // rectangle before any synchronous layout can raise a rendering event.
-        var width = WindowState == WindowState.Maximized ? ActualWidth : Width;
-        var height = WindowState == WindowState.Maximized ? ActualHeight : Height;
+        var width = WindowState == WindowState.Maximized ? ActualWidth : _preparedBounds?.Width ?? Width;
+        var height = WindowState == WindowState.Maximized ? ActualHeight : _preparedBounds?.Height ?? Height;
         var frame = WindowSurface.BorderThickness;
         var border = ImageScrollViewer.BorderThickness;
         var padding = ImageScrollViewer.Padding;
@@ -95,14 +95,9 @@ public partial class MainWindow
             Math.Max(MinHeight, Math.Min(area.Height * 0.94, desired.Height)));
         if (!compact) _largeImageWindowSize = desired;
 
-        // Assign no unchanged dimensions: that avoids unnecessary native resize
-        // and layout work while moving among ordinary full-size photographs.
-        if (Math.Abs(Width - desired.Width) > 0.5) Width = desired.Width;
-        if (Math.Abs(Height - desired.Height) > 0.5) Height = desired.Height;
-        var left = Math.Clamp(center.X - Width / 2, area.Left, Math.Max(area.Left, area.Right - Width));
-        var top = Math.Clamp(center.Y - Height / 2, area.Top, Math.Max(area.Top, area.Bottom - Height));
-        if (Math.Abs(Left - left) > 0.5) Left = left;
-        if (Math.Abs(Top - top) > 0.5) Top = top;
+        var left = Math.Clamp(center.X - desired.Width / 2, area.Left, Math.Max(area.Left, area.Right - desired.Width));
+        var top = Math.Clamp(center.Y - desired.Height / 2, area.Top, Math.Max(area.Top, area.Bottom - desired.Height));
+        ApplyPreviewBounds(new Rect(new Point(left, top), desired));
         _lastAutomaticImageSize = desired;
     }
 }

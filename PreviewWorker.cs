@@ -16,19 +16,21 @@ internal static class PreviewWorker
 {
     public static int Run(string[] arguments)
     {
-        if (arguments.Length != 3 || arguments[0] is not ("image" or "native-image" or "thumbnail" or "drawing")) return 2;
+        if (arguments.Length != 3 || arguments[0] is not ("image" or "native-image" or "thumbnail" or "artwork" or "system-thumbnail" or "drawing")) return 2;
         var outputDirectory = Path.GetFullPath(arguments[2]);
         if (!Directory.Exists(outputDirectory)) return 2;
         PreviewWorkerResult result;
         try
         {
             var path = Path.GetFullPath(arguments[1]);
-            if (arguments[0] != "thumbnail" && new FileInfo(path).Length > 256L * 1024 * 1024)
+            if (arguments[0] is not ("thumbnail" or "artwork" or "system-thumbnail") && new FileInfo(path).Length > 256L * 1024 * 1024)
                 throw new NotSupportedException("Файл больше 256 МБ. Откройте его в профильном приложении.");
             result = arguments[0] switch
             {
                 "drawing" => CadDrawingRenderer.Render(path, Path.Combine(outputDirectory, "preview.png")),
-                "thumbnail" => RenderThumbnail(path, outputDirectory),
+                "thumbnail" => RenderThumbnail(path, outputDirectory, 256, thumbnailOnly: false),
+                "artwork" => RenderThumbnail(path, outputDirectory, 512, thumbnailOnly: true),
+                "system-thumbnail" => RenderThumbnail(path, outputDirectory, 900, thumbnailOnly: true),
                 _ => RenderImage(path, outputDirectory, arguments[0] == "native-image")
             };
         }
@@ -291,13 +293,13 @@ internal static class PreviewWorker
             (ratio < 1 ? $" · уменьшено для предпросмотра до {image.PixelWidth} × {image.PixelHeight}" : string.Empty));
     }
 
-    private static PreviewWorkerResult RenderThumbnail(string path, string directory)
+    private static PreviewWorkerResult RenderThumbnail(string path, string directory, int size, bool thumbnailOnly)
     {
-        var image = ShellThumbnailService.TryGetThumbnail(path, 256);
-        if (image is null) return new PreviewWorkerResult(false, string.Empty, "Эскиз папки недоступен.");
+        var image = ShellThumbnailService.TryGetThumbnail(path, size, thumbnailOnly);
+        if (image is null) return new PreviewWorkerResult(false, string.Empty, "Эскиз недоступен.");
         if ((long)image.PixelWidth * image.PixelHeight > 1_000_000) throw new NotSupportedException("Эскиз слишком большой.");
         WritePng(image, Path.Combine(directory, "preview.png"));
-        return new PreviewWorkerResult(true, "Эскиз папки");
+        return new PreviewWorkerResult(true, thumbnailOnly ? "Системный эскиз" : "Эскиз папки");
     }
 
     private static void WritePng(BitmapSource bitmap, string path)

@@ -19,6 +19,9 @@ pub(super) fn read(path: &Path) -> Result<serde_json::Value> {
             .descendants()
             .filter(|n| n.is_element() && n.tag_name().name() == "p")
         {
+            if output.omit_if_full() {
+                break;
+            }
             if paragraph
                 .descendants()
                 .any(|n| n.is_element() && n.tag_name().name() == "numPr")
@@ -26,9 +29,6 @@ pub(super) fn read(path: &Path) -> Result<serde_json::Value> {
                 output.push("• ");
             }
             output.line(&inline_text(paragraph, false));
-            if output.full() {
-                break;
-            }
         }
         "Word · текст документа"
     } else if matches!(
@@ -44,14 +44,16 @@ pub(super) fn read(path: &Path) -> Result<serde_json::Value> {
             .descendants()
             .filter(|n| n.is_element() && n.tag_name().name() == "sldId")
         {
-            if index >= 100 {
+            if index >= 100 || output.omit_if_full() {
                 output.truncated = true;
                 break;
             }
             let Some((target, kind)) = relations.get(relationship_id(slide)) else {
+                output.truncated = true;
                 continue;
             };
             if !kind.ends_with("/slide") {
+                output.truncated = true;
                 continue;
             }
             index += 1;
@@ -62,15 +64,12 @@ pub(super) fn read(path: &Path) -> Result<serde_json::Value> {
                 .descendants()
                 .filter(|n| n.is_element() && n.tag_name().name() == "p")
             {
-                output.line(&inline_text(paragraph, false));
-                if output.full() {
+                if output.omit_if_full() {
                     break;
                 }
+                output.line(&inline_text(paragraph, false));
             }
             output.line("");
-            if output.full() {
-                break;
-            }
         }
         "PowerPoint · текст слайдов"
     } else if matches!(ext.as_str(), "odt" | "ott" | "odp" | "otp") {
@@ -90,18 +89,15 @@ pub(super) fn read(path: &Path) -> Result<serde_json::Value> {
             .descendants()
             .filter(|n| n.is_element() && matches!(n.tag_name().name(), "p" | "h"))
         {
-            output.line(&inline_text(paragraph, true));
-            if output.full() {
+            if output.omit_if_full() {
                 break;
             }
+            output.line(&inline_text(paragraph, true));
         }
         "OpenDocument · текст документа"
     } else {
         return Err(WorkerError::Unsupported("Unsupported Office format"));
     };
-    if output.truncated {
-        output.push("\n… Показана часть документа.");
-    }
     Ok(text_payload(
         path,
         output.text.trim().to_owned(),

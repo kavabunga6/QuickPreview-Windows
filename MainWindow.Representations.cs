@@ -11,18 +11,28 @@ public partial class MainWindow
     private bool _sourceLoaded;
     private bool _updatingPreviewTabs;
     private int _representationGeneration;
+    private Task? _sourceProbeTask;
     private Task? _sourceLoadTask;
 
-    private async Task ConfigureRepresentationsAsync(string path, CancellationToken token)
+    private async Task ConfigureRepresentationsAsync(string path, CancellationToken token, bool preferSource)
     {
         if (_currentPathIsDirectory || !SourcePreviewService.IsCandidate(path)) return;
         var generation = _representationGeneration;
-        var available = await SourcePreviewService.CanShowAsync(path, token);
-        token.ThrowIfCancellationRequested();
-        if (generation != _representationGeneration || !string.Equals(_currentPath, path, StringComparison.OrdinalIgnoreCase)) return;
-        _hasSourcePreview = available;
-        RepresentationBar.IsEnabled = available;
-        RepresentationBar.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
+        // Optional source probing is independent of the primary preview. A late
+        // reply from a previous file must never enable or switch this one's tabs.
+        bool available;
+        try { available = await SourcePreviewService.CanShowAsync(path, token); }
+        catch (OperationCanceledException) { return; }
+        catch (Exception error)
+        {
+            System.Diagnostics.Debug.WriteLine($"Source probe unavailable ({error.GetType().Name})");
+            return;
+        }
+        if (!available || token.IsCancellationRequested || generation != _representationGeneration ||
+            !string.Equals(_currentPath, path, StringComparison.OrdinalIgnoreCase)) return;
+        _hasSourcePreview = true;
+        RepresentationBar.IsEnabled = true;
+        if (preferSource) PreviewTabs.SelectedIndex = 1;
     }
 
     private void ResetRepresentations()
@@ -31,13 +41,14 @@ public partial class MainWindow
         _hasSourcePreview = false;
         _sourceSelected = false;
         _sourceLoaded = false;
+        _sourceProbeTask = null;
         _sourceLoadTask = null;
         _visualPreviewView = null;
         _updatingPreviewTabs = true;
         PreviewTabs.SelectedIndex = 0;
         _updatingPreviewTabs = false;
         RepresentationBar.IsEnabled = false;
-        RepresentationBar.Visibility = Visibility.Collapsed;
+        RepresentationBar.Visibility = Visibility.Visible;
         SourceView.Visibility = Visibility.Collapsed;
         SourcePreviewText.Clear();
         SourceStatusText.Text = string.Empty;
@@ -46,6 +57,7 @@ public partial class MainWindow
     private void PreviewTabs_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (!IsInitialized || _updatingPreviewTabs || !ReferenceEquals(e.Source, PreviewTabs)) return;
+        ClosePreviewSearch();
         _sourceSelected = _hasSourcePreview && PreviewTabs.SelectedIndex == 1;
         ApplyRepresentationVisibility();
         if (_sourceSelected && !_sourceLoaded && _sourceLoadTask is null &&
@@ -68,8 +80,10 @@ public partial class MainWindow
             if (generation != _representationGeneration) return;
             SourcePreviewText.Text = source.Text;
             SourcePreviewText.ScrollToHome();
-            SourceStatusText.Text = source.Summary;
+            SourceStatusText.Text = source.IsTruncated && !source.Summary.Contains("первые", StringComparison.OrdinalIgnoreCase)
+                ? source.Summary + " · Показана часть исходного текста" : source.Summary;
             _sourceLoaded = true;
+            if (_sourceSelected) RefreshPreviewSearch();
         }
         catch (OperationCanceledException) { }
         catch (Exception exception)

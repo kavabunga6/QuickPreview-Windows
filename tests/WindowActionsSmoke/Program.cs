@@ -53,7 +53,8 @@ internal static class Program
         await CheckWindowChromeAsync(app, text);
 
         var missing = Path.Combine(directory, "removed-original.exe");
-        typeof(MainWindow).GetField("_currentPath", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(_window, missing);
+        typeof(MainWindow).GetField("_launch", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(_window,
+            (Func<ProcessStartInfo, Process?>)(_ => throw new System.ComponentModel.Win32Exception(2)));
         typeof(MainWindow).GetMethod("OpenButton_Click", BindingFlags.Instance | BindingFlags.NonPublic)!
             .Invoke(_window, new object[] { _window, new RoutedEventArgs(Button.ClickEvent) });
         Check(_window.IsVisible && View("ErrorView").IsVisible, "Missing Open target shows an error without hiding or terminating the preview.");

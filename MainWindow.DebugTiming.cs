@@ -220,7 +220,7 @@ public partial class MainWindow
         if (timing.Finished) return;
         timing.Finished = true;
         var (wait, file, processing) = DebugStageMilliseconds(timing, timing.PreparedAt ?? now);
-        PreviewDebugLog.Write(new PreviewDebugTimingEntry(DateTime.UtcNow, DebugLeafName(timing.Path), status,
+        PreviewDebugLog.Write(new PreviewDebugTimingEntry(DateTime.UtcNow, DebugFileId(timing.Path), status,
             DebugMilliseconds(timing.StartedAt, now), timing.PreparedAt is { } prepared ? DebugMilliseconds(timing.StartedAt, prepared) : null,
             wait, file, processing,
             timing.FrameAt is { } frame ? DebugMilliseconds(timing.StartedAt, frame) : null,
@@ -260,10 +260,10 @@ public partial class MainWindow
     private static double DebugMilliseconds(long started, long ended) =>
         Math.Round(Math.Max(0, ended - started) * 1000d / Stopwatch.Frequency, 3);
     private static string DebugFormatMilliseconds(double value) => value.ToString("0", CultureInfo.CurrentCulture);
-    private static string DebugLeafName(string path)
-    {
-        try { return Path.GetFileName(path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)); }
-        catch (ArgumentException) { return ""; }
-    }
+    // Salted per process. The same request can be correlated within one run
+    // without storing a name or a stable fingerprint of a private document.
+    private static readonly byte[] DebugSalt = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
+    private static string DebugFileId(string path) => Convert.ToHexString(
+        System.Security.Cryptography.HMACSHA256.HashData(DebugSalt, System.Text.Encoding.UTF8.GetBytes(path)).AsSpan(0, 8));
 #endif
 }

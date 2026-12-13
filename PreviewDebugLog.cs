@@ -7,7 +7,7 @@ using System.Threading.Channels;
 
 namespace QuickPreview;
 
-internal sealed record PreviewDebugTimingEntry(DateTime TimestampUtc, string FileName, string Status,
+internal sealed record PreviewDebugTimingEntry(DateTime TimestampUtc, string FileId, string Status,
     double ElapsedMs, double? PreparationMs, double WaitMs, double FileMs, double ProcessingMs,
     double? FrameMs, double? PostPreparationFrameMs, double? ExplorerToFrameMs,
     string FrameObservation = "WPF CompositionTarget.Rendering proxy");

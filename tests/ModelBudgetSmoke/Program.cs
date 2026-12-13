@@ -56,6 +56,11 @@ internal static class Program
             try { using var unused = await ModelPreviewService.CreateSessionAsync(obj, cancelled.Token); throw new Exception("Missing cancellation"); }
             catch (OperationCanceledException) { Check(true, "Preflight honours cancellation"); }
         }
+        if (Environment.GetCommandLineArgs().Contains("--preflight-only"))
+        {
+            Console.WriteLine($"PASS: {_checks} preflight checks without UI.");
+            return;
+        }
         var small = Path.Combine(fixtures, "triangle.obj"); File.WriteAllText(small, "v 0 0 0\nv 10 0 0\nv 0 10 0\nf 1 2 3\n");
         CoreWebView2Environment.SetLoaderDllFolderPath(AppContext.BaseDirectory);
         var browser = new WebView2(); var window = new Window { Content = browser, Width = 1600, Height = 1000, ShowActivated = false };

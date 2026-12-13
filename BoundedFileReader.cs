@@ -24,7 +24,7 @@ internal static class BoundedFileReader
             workerToken.ThrowIfCancellationRequested();
             if (total != bytes.Length) Array.Resize(ref bytes, total);
             return bytes;
-        }, null, token);
+        }, null, token, path: path);
         token.ThrowIfCancellationRequested();
         return result ?? throw new IOException("Чтение файла заняло слишком много времени. Откройте его в основном приложении.");
     }

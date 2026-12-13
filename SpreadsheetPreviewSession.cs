@@ -98,7 +98,19 @@ internal sealed class SpreadsheetPreviewSession : IDisposable
     private async void ResourceRequested(object? sender, CoreWebView2WebResourceRequestedEventArgs args)
     {
         if (!OwnsCore()) return;
-        using var deferral = args.GetDeferral();
+        try
+        {
+            using var deferral = args.GetDeferral();
+            await ServeResourceAsync(args);
+        }
+        catch (Exception error) when (error is InvalidOperationException or COMException)
+        {
+            if (OwnsCore()) _ready.TrySetException(new IOException("Просмотрщик таблиц недоступен.", error));
+        }
+    }
+
+    private async Task ServeResourceAsync(CoreWebView2WebResourceRequestedEventArgs args)
+    {
         try
         {
             if (!Uri.TryCreate(args.Request.Uri, UriKind.Absolute, out var uri) ||

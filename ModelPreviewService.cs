@@ -28,8 +28,8 @@ internal static class ModelPreviewService
 
     public static bool Supports(string path) => Extensions.Contains(Path.GetExtension(path));
 
-    public static Task<ModelPreviewSession> CreateSessionAsync(string path, CancellationToken cancellationToken = default) =>
-        Task.Run(() =>
+    public static async Task<ModelPreviewSession> CreateSessionAsync(string path, CancellationToken cancellationToken = default) =>
+        new(await FolderPreviewService.RunBoundedAsync<Dictionary<string, string>?>(workerToken =>
         {
             var thread = Thread.CurrentThread;
             ThreadPriority? previous = null;
@@ -37,7 +37,7 @@ internal static class ModelPreviewService
             {
                 try { previous = thread.Priority; thread.Priority = ThreadPriority.BelowNormal; }
                 catch (Exception exception) when (exception is ThreadStateException or PlatformNotSupportedException or System.Security.SecurityException) { }
-                return CreateSession(path, cancellationToken);
+                return CreateManifest(path, workerToken);
             }
             finally
             {
@@ -47,9 +47,10 @@ internal static class ModelPreviewService
                     catch (Exception exception) when (exception is ThreadStateException or PlatformNotSupportedException or System.Security.SecurityException) { }
                 }
             }
-        }, cancellationToken);
+        }, null, cancellationToken, TimeSpan.FromSeconds(15), path: path, model: true)
+            ?? throw new TimeoutException("Чтение модели заняло слишком много времени."), cancellationToken);
 
-    private static ModelPreviewSession CreateSession(string path, CancellationToken token)
+    private static Dictionary<string, string> CreateManifest(string path, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         if (!Supports(path)) throw new NotSupportedException("Этот 3D-формат не поддерживается.");
@@ -86,7 +87,7 @@ internal static class ModelPreviewService
                 total += companion.Length;
             }
         }
-        return new ModelPreviewSession(files, token);
+        return files;
     }
 
     private static void ValidateComplexity(string path, CancellationToken token)
@@ -113,6 +114,7 @@ internal static class ModelPreviewService
         if (extension is ".3mf" or ".fcstd" || extension == ".amf" && headerLength >= 4 &&
             header[0] == 'P' && header[1] == 'K')
         {
+            ZipDirectoryGuard.Check(stream, 4096);
             using var archive = new ZipArchive(stream, ZipArchiveMode.Read);
             long expanded = 0;
             if (archive.Entries.Count > 4096) throw new NotSupportedException(ComplexityMessage);
@@ -180,7 +182,7 @@ internal static class ModelPreviewService
 // maps a disk directory into the browser and never permits outbound requests.
 internal sealed class ModelPreviewSession : IDisposable
 {
-    private static readonly SemaphoreSlim ResourceReads = new(2, 2);
+    private sealed record Resource(int Status, byte[] Bytes, string? Etag = null);
     private readonly Dictionary<string, string> _models;
     private readonly string _sessionId = Guid.NewGuid().ToString("N");
     private readonly string _assetDirectory = Path.Combine(AppContext.BaseDirectory, "assets", "model-viewer");
@@ -212,8 +214,6 @@ internal sealed class ModelPreviewSession : IDisposable
     {
         if (_disposed) throw new ObjectDisposedException(nameof(ModelPreviewSession));
         if (_core is not null) throw new InvalidOperationException("Model preview session is already attached.");
-        if (!File.Exists(Path.Combine(_assetDirectory, "viewer.html")))
-            throw new FileNotFoundException("В установке отсутствует 3D-просмотрщик. Переустановите QuickPreview.");
         _core = core;
         core.Settings.AreDevToolsEnabled = false;
         core.Settings.IsStatusBarEnabled = false;
@@ -241,7 +241,20 @@ internal sealed class ModelPreviewSession : IDisposable
 
     private async void ResourceRequested(object? sender, CoreWebView2WebResourceRequestedEventArgs args)
     {
-        using var deferral = args.GetDeferral();
+        try
+        {
+            using var deferral = args.GetDeferral();
+            await ServeResourceAsync(args);
+        }
+        catch (Exception error) when (error is InvalidOperationException or System.Runtime.InteropServices.COMException)
+        {
+            // The browser may have exited while reading a local resource or completing the deferral.
+            if (!_disposed) _ready.TrySetException(new IOException("Просмотрщик модели недоступен.", error));
+        }
+    }
+
+    private async Task ServeResourceAsync(CoreWebView2WebResourceRequestedEventArgs args)
+    {
         try
         {
             if (_disposed || !Uri.TryCreate(args.Request.Uri, UriKind.Absolute, out var uri) ||
@@ -289,36 +302,21 @@ internal sealed class ModelPreviewSession : IDisposable
                 }
             }
 
-            if (path is null || !File.Exists(path) || ModelPreviewService.HasReparsePoint(path))
+            if (path is null)
             {
                 Respond(args, 404, "Not found", Array.Empty<byte>(), "text/plain");
                 return;
             }
-            var localPath = path;
-            string? etag = null;
-            if (isAsset)
-            {
-                var asset = new FileInfo(localPath);
-                etag = $"\"{typeof(ModelPreviewSession).Assembly.GetName().Version}-{asset.Length:X}-{asset.LastWriteTimeUtc.Ticks:X}\"";
-                if (args.Request.Headers.Contains("If-None-Match") && args.Request.Headers.GetHeader("If-None-Match") == etag)
-                {
-                    Respond(args, 304, "Not Modified", Array.Empty<byte>(), MimeType(path), etag);
-                    return;
-                }
-            }
-            await ResourceReads.WaitAsync(_token);
-            byte[] bytes;
-            try
-            {
-                bytes = await Task.Run(async () =>
-                {
-                    var info = new FileInfo(localPath);
-                    if (info.Length > ModelPreviewService.MaxModelBytes) throw new IOException("Model resource exceeds preview limit.");
-                    return await File.ReadAllBytesAsync(localPath, _token);
-                }, _token);
-            }
-            finally { ResourceReads.Release(); }
-            if (!_disposed) Respond(args, 200, "OK", bytes, MimeType(path), etag);
+            var validator = isAsset && args.Request.Headers.Contains("If-None-Match")
+                ? args.Request.Headers.GetHeader("If-None-Match") : null;
+            var result = await FolderPreviewService.RunBoundedAsync<Resource?>(worker =>
+                ReadResource(path, isAsset, validator, worker), null, _token,
+                TimeSpan.FromSeconds(15), path: path, model: true);
+            _token.ThrowIfCancellationRequested();
+            if (_disposed) return;
+            if (result is null) throw new TimeoutException();
+            Respond(args, result.Status, result.Status switch { 200 => "OK", 304 => "Not Modified", _ => "Not found" },
+                result.Bytes, MimeType(path), result.Etag);
         }
         catch (OperationCanceledException) { if (!_disposed) Respond(args, 408, "Cancelled", Array.Empty<byte>(), "text/plain"); }
         catch (Exception exception)
@@ -329,6 +327,26 @@ internal sealed class ModelPreviewSession : IDisposable
                 _ready.TrySetException(new IOException("Не удалось прочитать файл 3D-модели.", exception));
             }
         }
+    }
+
+    private static Resource ReadResource(string path, bool asset, string? validator, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (!File.Exists(path) || ModelPreviewService.HasReparsePoint(path)) return new(404, Array.Empty<byte>());
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, FileOptions.SequentialScan);
+        var length = stream.Length;
+        if (length > ModelPreviewService.MaxModelBytes) throw new IOException("Model resource exceeds preview limit.");
+        var etag = asset ? $"\"{typeof(ModelPreviewSession).Assembly.GetName().Version}-{length:X}-{File.GetLastWriteTimeUtc(path).Ticks:X}\"" : null;
+        if (etag is not null && etag == validator) return new(304, Array.Empty<byte>(), etag);
+        var bytes = new byte[(int)length];
+        for (int position = 0; position < bytes.Length;)
+        {
+            token.ThrowIfCancellationRequested();
+            var count = stream.Read(bytes, position, Math.Min(65536, bytes.Length - position));
+            if (count == 0) throw new EndOfStreamException();
+            position += count;
+        }
+        return new(200, bytes, etag);
     }
 
     private void Respond(CoreWebView2WebResourceRequestedEventArgs args, int status, string reason, byte[] bytes, string type,

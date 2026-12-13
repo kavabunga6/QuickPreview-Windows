@@ -85,6 +85,24 @@ internal sealed class NativePayloadCache
             return _recent.Any(entry => string.Equals(entry.Key.Path, fullPath, StringComparison.OrdinalIgnoreCase));
     }
 
+    internal long Bytes { get { lock (_sync) return _bytes; } }
+
+    internal void Invalidate(string path)
+    {
+        lock (_sync)
+        {
+            for (var node = _recent.First; node is not null;)
+            {
+                var next = node.Next;
+                if (string.Equals(node.Value.Key.Path, path, StringComparison.OrdinalIgnoreCase))
+                {
+                    Remove(node);
+                }
+                node = next;
+            }
+        }
+    }
+
     internal void Clear()
     {
         lock (_sync) { _recent.Clear(); _bytes = 0; }

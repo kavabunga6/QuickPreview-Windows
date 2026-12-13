@@ -45,6 +45,21 @@ try
     var book = await DocumentPreviewService.LoadAsync(epub);
     Check(book.Text.Contains("Книга") && book.Text.Contains("Автор") && book.Text.IndexOf("Chapter Two", StringComparison.Ordinal) < book.Text.IndexOf("Chapter One", StringComparison.Ordinal), "EPUB metadata and spine order");
     Check(!book.Text.Contains("DO_NOT_SHOW") && book.Summary.Contains("2"), "EPUB scripts and remote spine ignored");
+    Check(book.IsTruncated, "Mandatory remote chapters leave a visible partial-document flag");
+    foreach (var missing in new[] { false, true })
+    {
+        var chapters = Zip($"encoded-{missing}.epub", new Dictionary<string, string>
+        {
+            ["META-INF/container.xml"] = "<container><rootfile full-path='EPUB/book.opf'/></container>",
+            ["EPUB/book.opf"] = "<package><manifest><item id='ok' href='Chapter%201.xhtml#title' media-type='application/xhtml+xml'/>" +
+                "<item id='bad' href='%2e%2e/off.xhtml' media-type='text/html'/></manifest>" +
+                $"<spine><itemref idref='ok'/><itemref idref='bad' linear='{(missing ? "yes" : "no")}'/></spine></package>",
+            ["EPUB/Chapter 1.xhtml"] = "<p>Encoded name</p>", ["off.xhtml"] = "<p>Unexpected</p>"
+        });
+        var result = await DocumentPreviewService.LoadAsync(chapters);
+        Check(result.IsTruncated == missing && result.Text.Contains("Encoded name") && !result.Text.Contains("Unexpected"),
+            "EPUB decodes spaces, rejects encoded traversal, and distinguishes optional chapters");
+    }
     var ics = Write("events.ics", "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nSUMMARY:Встреча\r\nDTSTART;TZID=Europe/Moscow:20261116T143000\r\nDTEND:20261116T123000Z\r\nDESCRIPTION:Длинное описание\\nВторая строка\\, и запятая\r\n продолжение\r\nBEGIN:VALARM\r\nDESCRIPTION:Не показывать будильник\r\nEND:VALARM\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nSUMMARY:Праздник\r\nDTSTART;VALUE=DATE:20261117\r\nEND:VEVENT\r\nEND:VCALENDAR");
     var calendar = await DocumentPreviewService.LoadAsync(ics);
     Check(calendar.Text.Contains("2026-11-16 14:30 Europe/Moscow") && calendar.Text.Contains("2026-11-16 12:30 UTC") && calendar.Text.Contains("2026-11-17 (весь день)"), "Calendar explicit timezones and all-day dates");
@@ -56,6 +71,12 @@ try
     var rtf = Write("document.rtf", "{\\rtf1\\ansi\\ansicpg1252{\\fonttbl{\\f0 Arial;}}\\f0 Hello \\b bold\\b0\\par Unicode \\u1040?\\u1041?\\par}");
     var rich = await DocumentPreviewService.LoadAsync(rtf);
     Check(rich.Text.Contains("Hello bold") && rich.Text.Contains("АБ") && !rich.Text.Contains("\\fonttbl"), "RTF paragraphs and Unicode decoded");
+    var polish = Write("polish.rtf", @"{\rtf1\ansi\ansicpg1250 Za\'bf\'f3\'b3\'e6}");
+    Check((await DocumentPreviewService.LoadAsync(polish)).Text.Contains("Zażółć"), "RTF fallback decodes Windows-1250 escapes");
+    File.WriteAllBytes(polish, Encoding.GetEncoding(1250).GetBytes(@"{\rtf1\ansi\ansicpg1250 Zażółć}"));
+    Check((await DocumentPreviewService.LoadAsync(polish)).Text.Contains("Zażółć"), "RTF fallback preserves Windows-1250 source bytes");
+    var japanese = Write("shiftjis.rtf", @"{\rtf1\ansi\ansicpg932 \'82\'a0}");
+    Check((await DocumentPreviewService.LoadAsync(japanese)).Text.Contains("あ"), "RTF fallback decodes a multibyte Shift-JIS escape sequence");
     await Expect<InvalidDataException>(() => DocumentPreviewService.LoadAsync(Write("invalid.rtf", "not RTF")), "Invalid RTF rejected");
     var limited = await DocumentPreviewService.LoadAsync(Write("long.eml", "Content-Type: text/plain; charset=utf-8\r\n\r\n" + new string('x', 600_000)));
     Check(limited.IsTruncated && limited.Text.Length < 501_000, "Document output bounded");

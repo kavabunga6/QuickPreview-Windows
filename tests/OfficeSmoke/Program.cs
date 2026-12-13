@@ -39,6 +39,19 @@ try
     var limited = await OfficePreviewService.LoadAsync(large);
     Check(limited.IsTruncated && limited.Text.Length < 501_000, "Document text output limit");
 
+    foreach (var length in new[] { 500_000 - Environment.NewLine.Length, 500_000 })
+    foreach (var extra in new[] { false, true })
+    {
+        var path = Write($"boundary-{length}-{extra}.docx", new Dictionary<string, string>
+        {
+            ["word/document.xml"] = "<document><p><t>" + new string('я', length) + "</t></p>" +
+                (extra ? "<p><t>more</t></p>" : "") + "</document>"
+        });
+        var result = await OfficePreviewService.LoadAsync(path);
+        Check(result.IsTruncated == extra && result.Text.Length == length,
+            $"Word exact boundary {length}, extra paragraph {extra}: separate truncation flag and bounded content");
+    }
+
     var protectedFile = Path.Combine(root, "protected.docx");
     File.WriteAllBytes(protectedFile, new byte[] { 0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1 });
     await Expect<NotSupportedException>(() => OfficePreviewService.LoadAsync(protectedFile), "Encrypted OOXML explains password requirement");

@@ -95,7 +95,7 @@ internal static class Program
                     typeof(App).GetMethod("WakeAfterExplorerNavigation", Methods)!.Invoke(app, new object[] { frame, generation, timestamp });
                 };
                 hookType.GetEvent("ExplorerNavigationObserved", Methods)!.GetAddMethod(true)!.Invoke(hook, new object[] { handler });
-                explorer.Select(b);
+                explorer.Select(b, notify: false);
                 var requested = Stopwatch.StartNew();
                 Check(Key(hookType, hook, 0x28, true) == IntPtr.Zero, "An Explorer arrow is passed through rather than swallowed.");
                 await WaitAsync(() => Read<long>(app, "_lastSelectionReadAt") > beforeRead, "passive arrow starts selection read");

@@ -10,12 +10,6 @@ public partial class MainWindow
     private Task? _spreadsheetInitializationTask;
     private bool _spreadsheetLoading;
 
-    private async Task InitializeSpreadsheetWebViewAsync()
-    {
-        await SpreadsheetWebView.EnsureCoreWebView2Async(await GetWebEnvironmentAsync());
-        ConfigureBrowserResources(SpreadsheetWebView.CoreWebView2);
-    }
-
     private async Task LoadSpreadsheetAsync(string path, CancellationToken token, SpreadsheetWorkbook? preparedWorkbook = null)
     {
         _spreadsheetLoading = true;
@@ -25,8 +19,7 @@ public partial class MainWindow
             var workbook = preparedWorkbook ?? await SpreadsheetPreviewService.LoadAsync(path, token);
             token.ThrowIfCancellationRequested();
             PrepareHiddenBrowserView(SpreadsheetView);
-            _spreadsheetInitializationTask ??= InitializeSpreadsheetWebViewAsync();
-            await _spreadsheetInitializationTask.WaitAsync(token);
+            await EnsureBrowserAsync(SpreadsheetWebView, token);
             token.ThrowIfCancellationRequested();
             ResumeBrowser(SpreadsheetWebView);
             session = new SpreadsheetPreviewSession(workbook, token);
@@ -61,10 +54,10 @@ public partial class MainWindow
             session.Dispose();
             return;
         }
-        var core = SpreadsheetWebView.CoreWebView2;
-        if (core is null) return;
         try
         {
+            var core = SpreadsheetWebView.CoreWebView2;
+            if (core is null) return;
             core.Stop();
             if (core.Source != "about:blank") core.Navigate("about:blank");
         }

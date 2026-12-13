@@ -19,6 +19,7 @@ internal static class ExplorerSelectionService
     private static ExplorerOriginIdentity? _originIdentity;
     internal static ExplorerOriginIdentity? OriginIdentity => Volatile.Read(ref _originIdentity);
     internal static event Action? OriginIdentityChanged;
+    internal static System.Drawing.Point? DesktopSelectionPoint { get; private set; }
     internal static int OriginGeneration => Volatile.Read(ref _originGeneration);
     internal static void CancelPendingNavigation() => Interlocked.Increment(ref _originGeneration);
 
@@ -36,6 +37,7 @@ internal static class ExplorerSelectionService
         Interlocked.Increment(ref _originBindingId);
         Volatile.Write(ref _originIdentity, null);
         _originExplorerWindow = IntPtr.Zero;
+        DesktopSelectionPoint = null;
         OriginIdentityChanged?.Invoke();
     }
     internal static void RestoreOriginFocus()
@@ -50,13 +52,18 @@ internal static class ExplorerSelectionService
         return TryGetSelectedPathInTab(foreground, GetActiveExplorerTab(foreground));
     }
 
-    internal static string? TryGetSelectedPathInTab(IntPtr frame, IntPtr tab)
+    internal static string? TryGetSelectedPathInTab(IntPtr frame, IntPtr tab) =>
+        AttachSelection(frame, tab)?.Path;
+
+    internal static ExplorerSelection? AttachSelection(IntPtr frame, IntPtr tab, CancellationToken token = default)
     {
         if (frame == IntPtr.Zero || tab == IntPtr.Zero || GetForegroundWindow() != frame || GetActiveExplorerTab(frame) != tab)
             return null;
-        return WithExplorerWindow(frame, explorer =>
+        ExplorerSelection? selection = null;
+        var path = WithExplorerWindow(frame, explorer =>
         {
-            var path = ReadSelectedPath(explorer);
+            selection = ReadSelection(explorer, opening: true);
+            var path = selection?.Path;
             if (string.IsNullOrWhiteSpace(path) || GetForegroundWindow() != frame || GetActiveExplorerTab(frame) != tab)
                 return null;
             var frameThread = GetWindowThreadProcessId(frame, out var process);
@@ -67,17 +74,32 @@ internal static class ExplorerSelectionService
                 return null;
             var identity = new ExplorerOriginIdentity(Interlocked.Increment(ref _originBindingId), frame, tab,
                 process, frameThread, tabThread, unchecked((uint)Environment.TickCount), frameClass, tabClass);
-            if (CheckOriginLifetime(identity) != OriginLifetimeState.Alive) return null;
+            if (CheckOriginLifetime(identity) != OriginLifetimeState.Alive || token.IsCancellationRequested) return null;
             Interlocked.Increment(ref _originGeneration);
             _originExplorerWindow = frame;
+            DesktopSelectionPoint = selection?.DesktopPoint;
             Volatile.Write(ref _originIdentity, identity);
             OriginIdentityChanged?.Invoke();
             return path;
         }, tab);
+        return path is null ? null : selection;
     }
 
-    internal static string? TryGetSelectedPathInOriginWindow() =>
-        HasOriginWindow && IsOriginTabActive ? WithExplorerWindow(_originExplorerWindow, ReadSelectedPath) : null;
+    internal static string? TryGetSelectedPathInOriginWindow() => ReadOriginSelection()?.Path;
+
+    internal static ExplorerSelection? ReadOriginSelection(bool opening = false)
+    {
+        if (!HasOriginWindow || !IsOriginTabActive) return null;
+        ExplorerSelection? selection = null;
+        var path = WithExplorerWindow(_originExplorerWindow, explorer =>
+        {
+            selection = ReadSelection(explorer, opening);
+            return selection?.Path;
+        });
+        if (path is null) return null;
+        if (opening) DesktopSelectionPoint = selection?.DesktopPoint;
+        return selection;
+    }
 
     internal static string? TryNavigateInOriginWindow(NavigationDirection direction) =>
         NavigateCore(direction, IntPtr.Zero, OriginGeneration);
@@ -224,7 +246,7 @@ internal static class ExplorerSelectionService
         return match >= 0 && view.Item(match, out var pidl) >= 0 ? pidl : IntPtr.Zero;
     }
 
-    private static string? GetDisplayName(IFolderView2Native view, int index)
+    private static string? GetDisplayName(IFolderView2Native view, int index, uint format = 0)
     {
         var iid = typeof(IShellItemNative).GUID;
         object? item = null;
@@ -232,7 +254,7 @@ internal static class ExplorerSelectionService
         try
         {
             if (view.GetItem(index, ref iid, out item) < 0 || item is null ||
-                ((IShellItemNative)item).GetDisplayName(0, out text) < 0) return null;
+                ((IShellItemNative)item).GetDisplayName(format, out text) < 0) return null;
             return Marshal.PtrToStringUni(text);
         }
         finally { if (text != IntPtr.Zero) Marshal.FreeCoTaskMem(text); ReleaseCom(item); }
@@ -375,45 +397,110 @@ internal static class ExplorerSelectionService
     [StructLayout(LayoutKind.Sequential)]
     private struct NativeRect { public int Left; public int Top; public int Right; public int Bottom; }
 
-    private sealed record ShellViewContext(object Host, object Document);
+    private sealed record ShellViewContext(object Host, object Document, object? DesktopView = null);
+    private static string? ReadSelectedPath(ShellViewContext explorer) => ReadSelection(explorer, false)?.Path;
 
-    private static string? ReadSelectedPath(ShellViewContext explorer)
+    private static ExplorerSelection? ReadSelection(ShellViewContext explorer, bool opening)
     {
-        object? document = null;
-        object? selectedItems = null;
-        object? focused = null;
+        object? selected = null;
+        try
+        {
+            selected = ((dynamic)explorer.Document).SelectedItems();
+            var count = (int)((dynamic)selected).Count;
+            if (count < 1) return null;
+            // Keep the common case to one item with no FocusedItem RPC. In a
+            // multi-selection, the active item may be anywhere, or not selected.
+            if (count == 1)
+            {
+                var path = SelectedPathAt(selected, 0);
+                if (string.IsNullOrWhiteSpace(path)) return null;
+                var point = opening && explorer.DesktopView is { } view
+                    ? DesktopPointForSelection(view) : null;
+                return new ExplorerSelection(path, null, point);
+            }
+
+            var elapsed = Stopwatch.StartNew();
+            var active = FocusedSelection(explorer, opening, out var desktopPoint);
+            if (active is null || elapsed.ElapsedMilliseconds > 500) return null;
+            string? other = null;
+            if (count == 2)
+            {
+                var first = SelectedPathAt(selected, 0);
+                var second = SelectedPathAt(selected, 1);
+                if (PathsEqual(active, first)) other = second;
+                else if (PathsEqual(active, second)) other = first;
+                else return null; // selection changed during this read
+            }
+            return elapsed.ElapsedMilliseconds > 500 ? null : new ExplorerSelection(active, other, desktopPoint);
+        }
+        finally { ReleaseCom(selected); }
+    }
+
+    private static string? SelectedPathAt(object selected, int index)
+    {
         object? item = null;
         try
         {
-            document = explorer.Document;
-            selectedItems = ((dynamic)document).SelectedItems();
-            var count = (int)((dynamic)selectedItems).Count;
-            if (count < 1)
-                return null;
+            item = ((dynamic)selected).Item(index);
+            return item is null ? null : (string?)((dynamic)item).Path;
+        }
+        finally { ReleaseCom(item); }
+    }
 
-            focused = ((dynamic)document).FocusedItem;
-            var focusedPath = focused is null ? null : (string?)((dynamic)focused).Path;
-            string? firstPath = null;
-            // Prefer the focused selected item when Shift/Ctrl has selected several files.
-            for (var index = 0; index < Math.Min(count, 256); index++)
+    private static string? FocusedSelection(ShellViewContext explorer, bool opening,
+        out System.Drawing.Point? desktopPoint)
+    {
+        desktopPoint = null;
+        object? browser = null, ownedView = null;
+        var pidl = IntPtr.Zero;
+        try
+        {
+            if (explorer.DesktopView is null)
             {
-                item = ((dynamic)selectedItems).Item(index);
-                var path = item is null ? null : (string?)((dynamic)item).Path;
-                firstPath ??= path;
-                if (!string.IsNullOrWhiteSpace(focusedPath) && PathsEqual(path, focusedPath))
-                    return path;
-                ReleaseCom(item);
-                item = null;
+                var service = new Guid("4C96BE40-915C-11CF-99D3-00AA004AE837");
+                var browserId = typeof(IShellBrowserNative).GUID;
+                if (((IServiceProviderNative)explorer.Host).QueryService(ref service, ref browserId, out browser) < 0 ||
+                    browser is null || ((IShellBrowserNative)browser).QueryActiveShellView(out ownedView) < 0) return null;
             }
-
-            return firstPath;
+            var shellView = explorer.DesktopView ?? ownedView;
+            if (shellView is not IFolderViewNative view || shellView is not IFolderView2Native view2 ||
+                view.GetFocusedItem(out var index) < 0 || index < 0 ||
+                view.Item(index, out pidl) < 0 || pidl == IntPtr.Zero ||
+                !IsSelected(view2.GetSelectionState(pidl, out var flags), flags)) return null;
+            if (opening && explorer.DesktopView is not null) desktopPoint = DesktopPoint(shellView, pidl);
+            const uint fileSystemPath = 0x80058000; // SIGDN_FILESYSPATH
+            var path = GetDisplayName(view2, index, fileSystemPath);
+            return !string.IsNullOrWhiteSpace(path) && HasSameFocusedItem(view, pidl) ? path : null;
         }
         finally
         {
-            ReleaseCom(item);
-            ReleaseCom(focused);
-            ReleaseCom(selectedItems);
+            if (pidl != IntPtr.Zero) Marshal.FreeCoTaskMem(pidl);
+            ReleaseCom(ownedView);
+            ReleaseCom(browser);
         }
+    }
+
+    internal static bool IsSelected(int hresult, uint flags) => hresult == 0 && (flags & 1) != 0; // SVSI_SELECT
+
+    private static System.Drawing.Point? DesktopPointForSelection(object shellView)
+    {
+        var pidl = IntPtr.Zero;
+        try
+        {
+            if (shellView is not IFolderView2Native view || view.GetSelectedItem(-1, out var index) != 0 ||
+                index < 0 || ((IFolderViewNative)view).Item(index, out pidl) < 0 || pidl == IntPtr.Zero) return null;
+            return DesktopPoint(shellView, pidl);
+        }
+        catch (COMException) { return null; }
+        finally { if (pidl != IntPtr.Zero) Marshal.FreeCoTaskMem(pidl); }
+    }
+
+    private static System.Drawing.Point? DesktopPoint(object shellView, IntPtr pidl)
+    {
+        if (((IShellViewNative)shellView).GetWindow(out var window) < 0 ||
+            ((IFolderViewNative)shellView).GetItemPosition(pidl, out var point) < 0 ||
+            !ClientToScreen(window, ref point)) return null;
+        return new System.Drawing.Point(point.X, point.Y);
     }
 
     private static string? WithExplorerWindow(IntPtr window, Func<ShellViewContext, string?> action, IntPtr expectedTab = default)
@@ -504,7 +591,7 @@ internal static class ExplorerSelectionService
             var dispatchId = new Guid("00020400-0000-0000-C000-000000000046");
             if (((IShellViewNative)shellView).GetItemObject(0, ref dispatchId, out document) < 0 || document is null)
                 return null;
-            return action(new ShellViewContext(desktop, document));
+            return action(new ShellViewContext(desktop, document, shellView));
         }
         finally
         {
@@ -694,7 +781,11 @@ internal static class ExplorerSelectionService
         void SetExtendedTileViewProperties(); void SetText(); void SetCurrentFolderFlags(); void GetCurrentFolderFlags();
         void GetSortColumnCount(); void SetSortColumns(); void GetSortColumns();
         [PreserveSig] int GetItem(int index, ref Guid iid, [MarshalAs(UnmanagedType.Interface)] out object? item);
-        void GetVisibleItem(); void GetSelectedItem(); void GetSelection(); void GetSelectionState(); void InvokeVerbOnSelection();
+        void GetVisibleItem();
+        [PreserveSig] int GetSelectedItem(int start, out int index);
+        void GetSelection();
+        [PreserveSig] int GetSelectionState(IntPtr pidl, out uint flags);
+        void InvokeVerbOnSelection();
         void SetViewModeAndIconSize();
         [PreserveSig] int GetViewModeAndIconSize(out uint mode, out int iconSize);
     }
@@ -723,6 +814,9 @@ internal static class ExplorerSelectionService
     [DllImport("shell32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool ILIsEqual(IntPtr first, IntPtr second);
+
+    [DllImport("user32.dll")]
+    private static extern bool ClientToScreen(IntPtr window, ref NativePoint point);
 
     [DllImport("user32.dll")]
     private static extern IntPtr GetForegroundWindow();

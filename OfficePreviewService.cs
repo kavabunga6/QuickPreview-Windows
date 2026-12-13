@@ -57,12 +57,12 @@ internal static class OfficePreviewService
             var paragraphs = document.Descendants().Where(e => e.Name.LocalName == "p");
             foreach (var paragraph in paragraphs)
             {
+                if (output.OmitIfFull()) break;
                 token.ThrowIfCancellationRequested();
                 var text = InlineText(paragraph, odf: false);
                 if (paragraph.Descendants().Any(e => e.Name.LocalName == "numPr"))
                     text = "• " + text;
                 output.Line(text);
-                if (output.Full) break;
             }
             summary = "Word · текст документа";
         }
@@ -74,8 +74,6 @@ internal static class OfficePreviewService
         var textResult = output.ToString();
         if (string.IsNullOrWhiteSpace(textResult))
             textResult = "В документе нет доступного текста. Изображения, диаграммы и сложная вёрстка отображаются в приложении Office.";
-        if (output.Truncated)
-            textResult += "\n\n… Показана часть содержимого. Откройте файл для просмотра целиком.";
         return new OfficePreviewResult(Path.GetFileName(path), textResult, summary, output.Truncated);
     }
 
@@ -88,20 +86,24 @@ internal static class OfficePreviewService
         var index = 0;
         foreach (var slide in slides.Take(MaxSlides))
         {
+            if (output.OmitIfFull()) break;
             output.CheckCancellation();
             index++;
-            if (!relationships.TryGetValue(RelationshipId(slide), out var part)) continue;
+            if (!relationships.TryGetValue(RelationshipId(slide), out var part))
+            {
+                output.Truncated = true;
+                continue;
+            }
             output.Line($"Слайд {index}");
             output.Line(new string('─', 32));
             var slideXml = package.ReadXml(part.Path);
             foreach (var paragraph in slideXml.Descendants().Where(e => e.Name.LocalName == "p" &&
                          e.Name.NamespaceName.Contains("drawingml", StringComparison.Ordinal)))
             {
+                if (output.OmitIfFull()) break;
                 output.Line(InlineText(paragraph, odf: false));
-                if (output.Full) break;
             }
             output.Line();
-            if (output.Full) break;
         }
         if (slides.Count > MaxSlides) output.Truncated = true;
         return $"PowerPoint · слайдов: {slides.Count} · текст слайдов";
@@ -122,22 +124,22 @@ internal static class OfficePreviewService
             var index = 0;
             foreach (var page in pages.Take(MaxSlides))
             {
+                if (output.OmitIfFull()) break;
                 output.Line($"Слайд {++index}");
                 foreach (var paragraph in page.Descendants().Where(IsOdfParagraph))
                 {
+                    if (output.OmitIfFull()) break;
                     output.Line(InlineText(paragraph, odf: true));
-                    if (output.Full) break;
                 }
                 output.Line();
-                if (output.Full) break;
             }
             if (pages.Count > MaxSlides) output.Truncated = true;
             return $"OpenDocument · слайдов: {pages.Count} · текст слайдов";
         }
         foreach (var paragraph in body.Descendants().Where(IsOdfParagraph))
         {
+            if (output.OmitIfFull()) break;
             output.Line(InlineText(paragraph, odf: true));
-            if (output.Full) break;
         }
         return "OpenDocument · текст документа";
     }
@@ -165,7 +167,7 @@ internal static class OfficePreviewService
                     case "s" when odf: result.Append(' ', Math.Min(100, RepeatCount(element, "c"))); break;
                 }
             }
-            if (result.Length >= MaxCharacters) break;
+            if (result.Length > MaxCharacters) break;
         }
         return result.ToString();
     }
@@ -241,7 +243,12 @@ internal static class OfficePreviewService
         private readonly CancellationToken _token;
         public PreviewBuilder(CancellationToken token) => _token = token;
         public bool Truncated { get; set; }
-        public bool Full => _text.Length >= MaxCharacters;
+        public bool OmitIfFull()
+        {
+            if (_text.Length < MaxCharacters) return false;
+            Truncated = true;
+            return true;
+        }
         public void CheckCancellation() => _token.ThrowIfCancellationRequested();
         public void Line(string text = "")
         {
@@ -250,7 +257,7 @@ internal static class OfficePreviewService
             if (text.Length + Environment.NewLine.Length > remaining)
             {
                 _text.Append(text.AsSpan(0, Math.Min(text.Length, remaining)));
-                Truncated = true;
+                Truncated |= text.Length > remaining;
                 return;
             }
             _text.AppendLine(text);

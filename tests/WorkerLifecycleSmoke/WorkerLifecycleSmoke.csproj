@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <DefineConstants>$(DefineConstants);WORKER_TEST</DefineConstants>
+    <TargetFramework>net6.0-windows10.0.17763.0</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <PlatformTarget>x64</PlatformTarget>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../WorkerProcess.cs;../../WorkerWorkspace.cs;../../PreviewDecodePriority.cs;../../IsolatedPreviewWorker.cs" />
+    <Compile Include="../../FolderPreviewService.cs;../../PreviewBitmapTransport.cs;../../RenderedPreviewCache.cs" />
+    <Compile Include="../../NativePayloadCache.cs;../../RustPreviewBackend*.cs;../../RustPdfPreview.cs;../../NativePdfPreview.cs" />
+  </ItemGroup>
+</Project>

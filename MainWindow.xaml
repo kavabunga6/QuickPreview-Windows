@@ -88,8 +88,17 @@
 
           <StackPanel x:Name="HeaderActions" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center"
                       WindowChrome.IsHitTestVisibleInChrome="True">
+            <Button x:Name="SearchFileButton" Style="{StaticResource IconButtonStyle}" Margin="0,0,6,0"
+                    Content="&#xE721;" ToolTip="Найти или отфильтровать (Ctrl+F)" AutomationProperties.Name="Поиск"
+                    Click="SearchFile_Click" IsEnabled="False" />
+            <Button x:Name="RefreshFileButton" Style="{StaticResource IconButtonStyle}" Margin="0,0,6,0"
+                    Content="&#xE72C;" ToolTip="Обновить (F5)" AutomationProperties.Name="Обновить"
+                    Click="RefreshFile_Click" IsEnabled="False" />
+            <Button x:Name="PinFileButton" Style="{StaticResource IconButtonStyle}" Margin="0,0,8,0"
+                    Content="&#xE718;" ToolTip="Закрепить файл (Ctrl+P)" AutomationProperties.Name="Закрепить"
+                    Click="PinFile_Click" IsEnabled="False" />
             <Border x:Name="RepresentationBar" Height="34" Padding="2" Margin="0,0,8,0"
-                    IsEnabled="False" Visibility="Collapsed" CornerRadius="8" BorderThickness="1"
+                    IsEnabled="False" Visibility="Visible" CornerRadius="8" BorderThickness="1"
                     Background="{DynamicResource ControlFillBrush}"
                     BorderBrush="{DynamicResource ControlStrokeBrush}"
                     ToolTip="Визуальное представление / исходный текст"
@@ -138,6 +147,34 @@
       <Border x:Name="PreviewContentHost" Grid.Row="1" Background="{DynamicResource PreviewBackgroundBrush}"
               BorderThickness="0" ClipToBounds="True">
         <Grid>
+        <DockPanel>
+          <Border x:Name="SearchPanel" DockPanel.Dock="Top" Visibility="Collapsed" Padding="12,7"
+                  Background="{DynamicResource ToolbarBackgroundBrush}" BorderThickness="0,0,0,1"
+                  BorderBrush="{DynamicResource SeparatorBrush}">
+            <Grid>
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+              </Grid.ColumnDefinitions>
+              <TextBox x:Name="SearchBox" Height="34" Padding="9,0" VerticalContentAlignment="Center"
+                       Foreground="{DynamicResource TextPrimaryBrush}" MaxLength="512"
+                       Background="{DynamicResource CardBackgroundBrush}" BorderBrush="{DynamicResource ControlStrokeBrush}"
+                       CaretBrush="{DynamicResource TextPrimaryBrush}" AutomationProperties.Name="Найти"
+                       TextChanged="SearchBox_Changed" />
+              <TextBlock x:Name="SearchCount" Grid.Column="1" Margin="12,0" VerticalAlignment="Center"
+                         FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" />
+              <Button Grid.Column="2" x:Name="PreviousMatch" Style="{StaticResource IconButtonStyle}" Content="&#xE70E;"
+                      ToolTip="Назад (Shift+Enter)" AutomationProperties.Name="Назад" Click="PreviousMatch_Click" />
+              <Button Grid.Column="3" x:Name="NextMatch" Style="{StaticResource IconButtonStyle}" Margin="6,0,0,0"
+                      ToolTip="Далее (Enter)" AutomationProperties.Name="Далее" Content="&#xE70D;" Click="NextMatch_Click" />
+              <Button Grid.Column="4" x:Name="CloseSearch" Style="{StaticResource IconButtonStyle}" Margin="6,0,0,0"
+                      Content="&#xE711;" ToolTip="Закрыть поиск (Esc)" AutomationProperties.Name="Закрыть поиск"
+                      Click="CloseSearch_Click" />
+            </Grid>
+          </Border>
           <Grid>
           <Grid x:Name="LoadingView" IsHitTestVisible="False" Opacity="0">
             <TextBlock Text="Готовим превью…" FontSize="16"
@@ -147,6 +184,26 @@
 
           <Grid x:Name="ImageView" Visibility="Collapsed" Background="{DynamicResource ImageBackgroundBrush}"
                 SizeChanged="ImageView_SizeChanged">
+            <Grid x:Name="ComparisonPanel" Margin="12,8,12,76" Visibility="Collapsed" Background="Transparent"
+                  PreviewMouseWheel="Compare_Wheel" MouseLeftButtonDown="Compare_Down" MouseMove="Compare_Move"
+                  MouseLeftButtonUp="Compare_Up" SizeChanged="Compare_SizeChanged">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition x:Name="FirstImageColumn" />
+                <ColumnDefinition x:Name="SecondImageColumn" />
+              </Grid.ColumnDefinitions>
+              <Grid x:Name="FirstPane" ClipToBounds="True" Margin="2,0">
+                <Canvas ClipToBounds="True" Margin="0,26,0,0">
+                  <Image x:Name="FirstPicture" Stretch="Fill" RenderOptions.BitmapScalingMode="HighQuality" />
+                </Canvas>
+                <TextBlock x:Name="FirstCaption" TextAlignment="Center" TextTrimming="CharacterEllipsis" VerticalAlignment="Top" />
+              </Grid>
+              <Grid x:Name="SecondPane" Grid.Column="1" ClipToBounds="True" Margin="2,0">
+                <Canvas ClipToBounds="True" Margin="0,26,0,0">
+                  <Image x:Name="SecondPicture" Stretch="Fill" RenderOptions.BitmapScalingMode="HighQuality" />
+                </Canvas>
+                <TextBlock x:Name="SecondCaption" TextAlignment="Center" TextTrimming="CharacterEllipsis" VerticalAlignment="Top" />
+              </Grid>
+            </Grid>
             <ScrollViewer x:Name="ImageScrollViewer"
                           HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto"
                           HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
@@ -167,6 +224,8 @@
                     Background="{DynamicResource PlayerBarBrush}"
                     BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1">
               <StackPanel Orientation="Horizontal">
+                <Button x:Name="CompareModeButton" Visibility="Collapsed" Height="38" MinWidth="60" Margin="0,0,6,0"
+                        Padding="7,0" Content="A/B" ToolTip="Рядом, A или B (1, 2, 3)" Click="CompareMode_Click" />
                 <Button Width="38" Height="38" Padding="0" FontSize="20" Content="−"
                         ToolTip="Уменьшить" Click="ImageZoomOutButton_Click" />
                 <TextBlock x:Name="ImageZoomText" Width="62" Text="100%"
@@ -185,7 +244,7 @@
           </Grid>
 
           <Grid x:Name="TextView" Visibility="Collapsed">
-            <TextBox x:Name="PreviewText" IsReadOnly="True" BorderThickness="0"
+            <TextBox x:Name="PreviewText" IsInactiveSelectionHighlightEnabled="True" IsReadOnly="True" BorderThickness="0"
                      Background="{DynamicResource CardBackgroundBrush}"
                      Foreground="{DynamicResource TextPrimaryBrush}" Padding="28,24"
                      FontFamily="Cascadia Mono,Consolas" FontSize="13.5"
@@ -200,7 +259,7 @@
             </Grid.RowDefinitions>
             <TextBlock x:Name="SourceStatusText" Margin="28,12,28,8" FontSize="12" TextWrapping="Wrap"
                        Foreground="{DynamicResource TextSecondaryBrush}" />
-            <TextBox x:Name="SourcePreviewText" Grid.Row="1" IsReadOnly="True" BorderThickness="0"
+            <TextBox x:Name="SourcePreviewText" IsReadOnlyCaretVisible="True" IsInactiveSelectionHighlightEnabled="True" Grid.Row="1" IsReadOnly="True" BorderThickness="0"
                      Background="{DynamicResource CardBackgroundBrush}" Foreground="{DynamicResource TextPrimaryBrush}"
                      Padding="28,16" FontFamily="Cascadia Mono,Consolas" FontSize="13.5"
                      HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto"
@@ -296,6 +355,7 @@
                       Background="{DynamicResource CardBackgroundBrush}"
                       Foreground="{DynamicResource TextPrimaryBrush}"
                       SelectionMode="Single" SizeChanged="FolderEntriesList_SizeChanged"
+                      SelectionChanged="FolderSelection_Changed" MouseDoubleClick="Folder_DoubleClick"
                       ScrollViewer.CanContentScroll="True"
                       ScrollViewer.HorizontalScrollBarVisibility="Auto"
                       ScrollViewer.VerticalScrollBarVisibility="Auto"
@@ -621,6 +681,7 @@
           </Grid>
 
           </Grid>
+        </DockPanel>
         </Grid>
       </Border>
 
@@ -635,12 +696,14 @@
           </Grid.ColumnDefinitions>
           <Button x:Name="OpenFileButton" Content="Открыть" Style="{StaticResource ToolbarButtonStyle}"
                   Click="OpenButton_Click" VerticalAlignment="Center" HorizontalAlignment="Left" />
-          <TextBlock Grid.Column="1" Text="← ↑ ↓ →  сменить файл   ·   Space / Esc  закрыть"
+          <Button x:Name="BrowseButton" Grid.Column="1" Visibility="Collapsed" Content="Просмотреть"
+                  Style="{StaticResource ToolbarButtonStyle}" HorizontalAlignment="Center" Click="BrowseButton_Click" />
+          <TextBlock x:Name="ShortcutHint" Grid.Column="1" Text="Стрелки   ·   Space / Esc"
                      Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center"
                      HorizontalAlignment="Stretch" TextAlignment="Center" TextTrimming="CharacterEllipsis"
                      Margin="10,0" FontSize="11" />
           <Button x:Name="RevealInFolderButton" Grid.Column="2" Content="Показать в папке" Style="{StaticResource ToolbarButtonStyle}"
-                  Click="RevealButton_Click" VerticalAlignment="Center" HorizontalAlignment="Right" />
+                  Click="RevealButton_Click" ToolTip="Показать в папке (Ctrl+Shift+E) · Скопировать путь (Ctrl+Shift+C)" VerticalAlignment="Center" HorizontalAlignment="Right" />
         </Grid>
       </Border>
 

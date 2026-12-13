@@ -105,8 +105,8 @@ internal static class Program
         var bar = Bounds(Control<Border>(window, "RepresentationBar"), window);
         var close = Bounds(Control<Button>(window, "ClosePreviewButton"), window);
         var representation = Control<Border>(window, "RepresentationBar");
-        var first = representation.IsVisible ? Bounds(Control<TabItem>(window, "VisualPreviewTab"), window) : new Rect();
-        var second = representation.IsVisible ? Bounds(Control<TabItem>(window, "SourcePreviewTab"), window) : new Rect();
+        var first = Bounds(Control<TabItem>(window, "VisualPreviewTab"), window);
+        var second = Bounds(Control<TabItem>(window, "SourcePreviewTab"), window);
         var fullNameWidth = NaturalTextWidth(fileNameControl);
         var fullMetadataWidth = NaturalTextWidth(metadataControl);
         var maximumTitleWidth = Math.Max(0, actions.Left - panel.Left - 12);
@@ -122,43 +122,44 @@ internal static class Program
             scenario + ": filename and metadata share the title group's center line");
         Check(filename.Bottom <= metadata.Top + 1 && filename.Top >= panel.Top && metadata.Bottom <= panel.Bottom + 1,
             scenario + ": filename and metadata remain separate and fit the titlebar vertically");
-        if (representation.IsVisible)
+        Check(representation.IsVisible && !representation.IsEnabled && !Control<TabControl>(window, "PreviewTabs").IsEnabled,
+            scenario + ": PNG keeps its unavailable switcher visible and disabled");
+        Check(Math.Abs(close.Top - bar.Top) <= 1 && Math.Abs(close.Bottom - bar.Bottom) <= 1 &&
+              Math.Abs(close.Left - bar.Right - 8) <= 1,
+            scenario + ": close and representation controls align with the same eight-pixel gap");
+        Check(Math.Abs(first.Top - second.Top) <= 1 && Math.Abs(first.Bottom - second.Bottom) <= 1 &&
+              first.Width > 0 && Math.Abs(first.Width - second.Width) <= 1,
+            scenario + ": representation segments retain aligned equal bounds");
+        var next = bar;
+        foreach (var (name, gap) in new[] { ("PinFileButton", 8), ("RefreshFileButton", 6), ("SearchFileButton", 6) })
         {
-            Check(Math.Abs(close.Top - bar.Top) <= 1 && Math.Abs(close.Bottom - bar.Bottom) <= 1 &&
-                  Math.Abs(close.Left - bar.Right - 8) <= 1,
-                scenario + ": close and representation controls align with the same eight-pixel gap");
-            Check(Math.Abs(first.Top - second.Top) <= 1 && Math.Abs(first.Bottom - second.Bottom) <= 1 &&
-                  Math.Abs(first.Width - second.Width) <= 1,
-                scenario + ": representation segments retain aligned equal bounds");
+            var action = Control<Button>(window, name);
+            var bounds = Bounds(action, window);
+            Check(action.IsVisible && Math.Abs(bounds.Width - close.Width) <= 1 &&
+                  Math.Abs(bounds.Top - bar.Top) <= 1 && Math.Abs(bounds.Bottom - bar.Bottom) <= 1 &&
+                  Math.Abs(next.Left - bounds.Right - gap) <= 1, scenario + ": aligned header action " + name);
+            next = bounds;
         }
-        else
-        {
-            Check(representation.Visibility == Visibility.Collapsed && !representation.IsEnabled,
-                scenario + ": PNG hides unavailable representation controls entirely");
-            Check(Math.Abs(actions.Width - close.Width) <= 1 &&
-                  Math.Abs(close.Top + close.Height / 2 - panel.Top - panel.Height / 2) <= 1,
-                scenario + ": hidden switcher reserves no blank header width and close stays centered");
-        }
+        Check(Math.Abs(next.Left - actions.Left) <= 1, scenario + ": no empty space before the first action");
         Check(actions.Right <= panel.Right + 1 && Math.Abs(actions.Right - panel.Right) <= 1,
             scenario + ": actions retain the right header inset");
 
-        if (label is "short" or "ordinary")
-        {
-            Check(fullNameWidth <= maximumTitleWidth + 2, scenario + ": intended complete filename physically fits the available header");
-            Check(fullNameWidth <= filename.Width + 2, scenario + ": ordinary filename has enough rendered width to remain untruncated");
-        }
+        if (label == "short")
+            Check(fullNameWidth <= maximumTitleWidth + 2, scenario + ": the short name fits the narrowest header");
+        if (fullNameWidth <= maximumTitleWidth + 2)
+            Check(fullNameWidth <= filename.Width + 2, scenario + ": the filename remains complete when it fits");
         if (Math.Max(fullNameWidth, fullMetadataWidth) <= Math.Max(0, 2 * (actions.Left - 12 - (panel.Left + panel.Width / 2))) + 1)
             Check(Math.Abs(title.Left + title.Width / 2 - panel.Left - panel.Width / 2) <= 1.5,
                 scenario + ": title remains centered when both full lines fit the center-safe area");
-        if (label == "long" && fullNameWidth > maximumTitleWidth + 2)
+        if (fullNameWidth > maximumTitleWidth + 2)
             Check(fileNameControl.TextTrimming == TextTrimming.CharacterEllipsis && filename.Width <= maximumTitleWidth + 1,
                 scenario + ": very long filename retains bounded ellipsis rather than covering actions");
 
         var handle = new WindowInteropHelper(window).Handle;
-        foreach (var name in new[] { "ClosePreviewButton", "VisualPreviewTab", "SourcePreviewTab" })
+        foreach (var name in new[] { "SearchFileButton", "RefreshFileButton", "PinFileButton", "ClosePreviewButton" })
         {
             var control = Control<FrameworkElement>(window, name);
-            if (!control.IsVisible) continue;
+            if (!control.IsVisible || !control.IsEnabled) continue;
             var center = control.PointToScreen(new Point(control.ActualWidth / 2, control.ActualHeight / 2));
             var packed = unchecked((ushort)(int)center.X | ((ushort)(int)center.Y << 16));
             Check(SendMessage(handle, 0x0084, IntPtr.Zero, new IntPtr(packed)).ToInt64() == 1,

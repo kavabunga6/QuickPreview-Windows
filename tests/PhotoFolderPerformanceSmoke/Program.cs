@@ -67,7 +67,7 @@ internal static class Program
                         "Read-only top-level image folder. No copies, screenshots, file names or original pixel values in report. Production update method; native Explorer key/selection latency is excluded.",
                     Timing = "First WPF composition callback with visible requested image, matching header and new bitmap identity; request starts before production navigation/update. ImageAssignedMs separately records source assignment. This is a composition proxy, not a physical display measurement.",
                     SelectionDrive = "Explorer mode uses COM SelectItem on the exclusively owned Explorer plus the production passive-arrow wake callback when present. Actual native WinEvents are separately counted. No SendInput/global hook injection; physical keyboard/hook dispatch latency is excluded.",
-                    CachePolicy = "UI retains the production two-entry cache; independent service measurements clear it before every decode. Source hashes are read before tests, so no cold OS-cache claim.",
+                    CachePolicy = "UI retains the production three-entry cache; independent service measurements clear it before every decode. Source hashes are read before tests, so no cold OS-cache claim.",
                     _options.DwellMs, BrowseTelemetry = _browseTelemetry, Checks, Frames, Services, CacheSamples, Errors
                 };
                 File.WriteAllText(Path.Combine(_options.Output, "result.json"), JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true }));
@@ -227,7 +227,6 @@ internal static class Program
             _descriptor.AddValueChanged(_image, SourceChanged);
             _heartbeat = new DispatcherTimer(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(20) };
             _heartbeat.Tick += Heartbeat;
-            CompositionTarget.Rendering += Render;
         }
         internal void Start() { StartedTimestamp = Stopwatch.GetTimestamp(); _clock.Start(); _heartbeat.Start(); }
         private void Heartbeat(object? sender, EventArgs args)
@@ -237,7 +236,12 @@ internal static class Program
         }
         private void SourceChanged(object? sender, EventArgs args)
         {
-            if (_clock.IsRunning && _image.Source is not null && !ReferenceEquals(_image.Source, _previous)) ImageAssignedMs ??= _clock.Elapsed.TotalMilliseconds;
+            if (!_clock.IsRunning || _image.Source is null || ReferenceEquals(_image.Source, _previous)) return;
+            ImageAssignedMs ??= _clock.Elapsed.TotalMilliseconds;
+            // A permanent Rendering subscription forces continuous WPF frames
+            // while decoding. Arm the probe only when a new bitmap is assigned.
+            CompositionTarget.Rendering -= Render;
+            CompositionTarget.Rendering += Render;
         }
         private void Render(object? sender, EventArgs args)
         {
@@ -247,6 +251,7 @@ internal static class Program
             if (((FrameworkElement)_window.FindName("ErrorView")).IsVisible)
             { Ready.TrySetException(new InvalidDataException("The selected photo showed ErrorView.")); return; }
             if (!((FrameworkElement)_window.FindName("ImageView")).IsVisible || _image.Source is null || ReferenceEquals(_image.Source, _previous)) return;
+            CompositionTarget.Rendering -= Render;
             Ready.TrySetResult(_clock.Elapsed.TotalMilliseconds);
         }
         public void Dispose() { _heartbeat.Stop(); _heartbeat.Tick -= Heartbeat; CompositionTarget.Rendering -= Render; _descriptor.RemoveValueChanged(_image, SourceChanged); }

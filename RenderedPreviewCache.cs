@@ -39,7 +39,7 @@ internal sealed class RenderedPreviewCache
                 var key = new RenderedPreviewKey(kind, fullPath, info.Length, info.LastWriteTimeUtc.Ticks, info.CreationTimeUtc.Ticks);
                 workerToken.ThrowIfCancellationRequested();
                 return key;
-            }, null, token, waitBudget: MetadataBudget).ConfigureAwait(false);
+            }, null, token, waitBudget: MetadataBudget, path: fullPath).ConfigureAwait(false);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
@@ -106,6 +106,25 @@ internal sealed class RenderedPreviewCache
                 Remove(_recent.Last!);
             _recent.AddFirst(new Entry(key, preview, bytes));
             _bytes += bytes;
+        }
+    }
+
+    internal long Bytes { get { lock (_sync) return _bytes; } }
+
+    internal void Invalidate(string path)
+    {
+        lock (_sync)
+        {
+            for (var node = _recent.First; node is not null;)
+            {
+                var next = node.Next;
+                if (string.Equals(node.Value.Key.Path, path, StringComparison.OrdinalIgnoreCase))
+                {
+                    _bytes -= node.Value.Bytes;
+                    _recent.Remove(node);
+                }
+                node = next;
+            }
         }
     }
 
