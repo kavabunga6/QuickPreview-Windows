@@ -1,3 +1,4 @@
+using System.Windows;
 using System.IO;
 using Microsoft.Web.WebView2.Core;
 using Browser = Microsoft.Web.WebView2.Wpf.WebView2CompositionControl;
@@ -103,5 +104,36 @@ public partial class MainWindow
             }));
         };
         ConfigureBrowserResources(core);
+    }
+
+    private Task<CoreWebView2Environment>? _webEnvironmentTask;
+    private UIElement? _preparingBrowserView;
+
+    private void PrepareHiddenBrowserView(UIElement view)
+    {
+        RestorePreparingBrowserView();
+        if (Preview.PresentationPending)
+        {
+            _visualPreviewView = view;
+            ApplyRepresentationVisibility();
+        }
+        else
+        {
+            // A composition browser needs a visible, arranged host to initialize.
+            // Keep it transparent and inert while the loading view remains active.
+            _preparingBrowserView = view;
+            view.Opacity = 0;
+            view.IsHitTestVisible = false;
+            view.Visibility = Visibility.Visible;
+        }
+        UpdateLayout();
+    }
+
+    private void RestorePreparingBrowserView()
+    {
+        if (_preparingBrowserView is not { } view) return;
+        _preparingBrowserView = null;
+        view.Opacity = 1;
+        view.IsHitTestVisible = true;
     }
 }

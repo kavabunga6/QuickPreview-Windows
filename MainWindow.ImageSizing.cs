@@ -157,4 +157,19 @@ public partial class MainWindow
         _compactImageWindow = compact;
         ApplyFrame(PreviewFrame.Image, area, dpi, desired);
     }
+
+    private Rect? _preparedBounds;
+
+    private void ApplyPreviewBounds(Rect bounds)
+    {
+        if (Preview.PresentationPending && !IsVisible)
+        {
+            _preparedBounds = bounds;
+            return;
+        }
+        if (Math.Abs(Width - bounds.Width) > 0.5) Width = bounds.Width;
+        if (Math.Abs(Height - bounds.Height) > 0.5) Height = bounds.Height;
+        if (double.IsNaN(Left) || Math.Abs(Left - bounds.Left) > 0.5) Left = bounds.Left;
+        if (double.IsNaN(Top) || Math.Abs(Top - bounds.Top) > 0.5) Top = bounds.Top;
+    }
 }

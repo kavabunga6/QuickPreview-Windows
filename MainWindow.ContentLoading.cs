@@ -30,7 +30,7 @@ public partial class MainWindow
         // Plain metadata only: no full paths, commands, Shell icons or thumbnails.
         FolderEntriesList.ItemsSource = listing.Entries.Select(entry => new FolderPreviewRow(
             entry.Name, entry.IsDirectory ? "Папка" : "Файл",
-            entry.IsDirectory ? "—" : entry.Size is { } bytes ? FormatFileSize(bytes) : "—", entry.IsDirectory)).ToArray();
+            entry.IsDirectory ? "—" : entry.Size is { } bytes ? FileSize.Format(bytes) : "—", entry.IsDirectory)).ToArray();
         FolderStatusText.Text = listing.Error ?? (listing.IsTruncated
             ? $"Показано элементов: {listing.Entries.Count:N0} · Список ограничен"
             : $"Элементов: {listing.Entries.Count:N0}");

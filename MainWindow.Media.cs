@@ -21,7 +21,7 @@ public partial class MainWindow
     {
         ResetAudioArtwork();
         AudioTitleText.Text = Path.GetFileNameWithoutExtension(path);
-        AudioFormatText.Text = $"{Path.GetExtension(path).TrimStart('.').ToUpperInvariant()}  •  {FormatFileSize(length)}";
+        AudioFormatText.Text = $"{Path.GetExtension(path).TrimStart('.').ToUpperInvariant()}  •  {FileSize.Format(length)}";
         AudioDurationText.Text = "0:00";
         AudioDurationHeroText.Text = "—:—";
         _media.PrepareAudio(path);
