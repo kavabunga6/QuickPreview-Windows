@@ -19,28 +19,40 @@ internal sealed record PreviewDebugTimingEntry(DateTime TimestampUtc, string Fil
 internal static class PreviewDebugLog
 {
     private const int MaximumBytes = 2 * 1024 * 1024;
-    private static readonly byte[] Newline = { (byte)'\n' };
-    private static readonly Channel<PreviewDebugTimingEntry> Pending = Channel.CreateBounded<PreviewDebugTimingEntry>(
-        new BoundedChannelOptions(64) { SingleReader = true, SingleWriter = false, FullMode = BoundedChannelFullMode.DropOldest });
+    private static readonly ChannelWriter<PreviewDebugTimingEntry>? Pending;
 
-    static PreviewDebugLog() => _ = Task.Run(WriteLoopAsync);
-    internal static void Write(PreviewDebugTimingEntry entry) => Pending.Writer.TryWrite(entry);
+    internal static bool Enabled => Pending is not null;
 
-    private static async Task WriteLoopAsync()
+    static PreviewDebugLog()
     {
-        await foreach (var entry in Pending.Reader.ReadAllAsync().ConfigureAwait(false))
+        if (Environment.GetEnvironmentVariable("QUICKPREVIEW_DEBUG_LOGS") != "1") return;
+
+        var queue = Channel.CreateBounded<PreviewDebugTimingEntry>(new BoundedChannelOptions(64)
+        {
+            SingleReader = true, SingleWriter = false, FullMode = BoundedChannelFullMode.DropOldest
+        });
+        Pending = queue.Writer;
+        _ = Task.Run(() => WriteLoopAsync(queue.Reader));
+    }
+
+    internal static void Write(PreviewDebugTimingEntry entry) => Pending?.TryWrite(entry);
+
+    private static async Task WriteLoopAsync(ChannelReader<PreviewDebugTimingEntry> reader)
+    {
+        byte[] newline = { (byte)'\n' };
+        await foreach (var entry in reader.ReadAllAsync().ConfigureAwait(false))
         {
             try
             {
                 var line = JsonSerializer.SerializeToUtf8Bytes(entry);
-                if (line.Length + Newline.Length > MaximumBytes) continue;
+                if (line.Length + newline.Length > MaximumBytes) continue;
                 var path = Path.Combine(AppContext.BaseDirectory, "preview-timings.jsonl");
                 await using var output = new FileStream(path, FileMode.OpenOrCreate, FileAccess.Write, FileShare.Read,
                     4096, FileOptions.Asynchronous);
-                if (output.Length > MaximumBytes - line.Length - Newline.Length) output.SetLength(0);
+                if (output.Length > MaximumBytes - line.Length - newline.Length) output.SetLength(0);
                 output.Position = output.Length;
                 await output.WriteAsync(line.AsMemory()).ConfigureAwait(false);
-                await output.WriteAsync(Newline.AsMemory()).ConfigureAwait(false);
+                await output.WriteAsync(newline.AsMemory()).ConfigureAwait(false);
                 await output.FlushAsync().ConfigureAwait(false);
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or SecurityException or JsonException)

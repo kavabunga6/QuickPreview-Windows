@@ -1,7 +1,7 @@
 use std::env;
 use std::fs::File;
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 mod images;
@@ -37,15 +37,20 @@ impl From<serde_json::Error> for WorkerError {
 }
 pub(crate) type Result<T> = std::result::Result<T, WorkerError>;
 
-pub(crate) fn write_payload<T: serde::Serialize>(directory: &Path, payload: &T) -> Result<()> {
-    let data = serde_json::to_vec(payload)?;
+pub(crate) fn write_payload_bytes(out: Option<&Path>, data: &[u8]) -> Result<()> {
     if data.len() > 16 * 1024 * 1024 {
         return Err(WorkerError::Invalid(
             "Данные предпросмотра превышают допустимый размер.",
         ));
     }
-    let mut output = File::create(directory.join("payload.json"))?;
-    output.write_all(&data)?;
+    if let Some(directory) = out {
+        File::create(directory.join("payload.json"))?.write_all(data)?;
+    } else {
+        let mut output = io::stdout().lock();
+        writeln!(output, "QPDATA01 {}", data.len())?;
+        output.write_all(data)?;
+        output.flush()?;
+    }
     Ok(())
 }
 
@@ -71,11 +76,23 @@ fn main() -> ExitCode {
         );
         return ExitCode::SUCCESS;
     }
-    if arguments.len() != 4 || arguments[0] != "--preview-worker-contained" {
+    let Some(kind) = arguments.get(1).and_then(|value| value.to_str()) else {
         return ExitCode::from(2);
-    }
-    let Some(kind) = arguments[1].to_str() else {
-        return ExitCode::from(2);
+    };
+    let (directory, page_index) = match arguments.as_slice() {
+        [mode, _, _, out] if mode == "--preview-worker-contained" => (Some(Path::new(out)), 0),
+        [mode, _, _] if mode == "--preview-worker-memory-v1" && kind != "pdf" => (None, 0),
+        [mode, _, _, page] if mode == "--preview-worker-memory-v1" && kind == "pdf" => {
+            let Some(number) = page
+                .to_str()
+                .filter(|s| s.bytes().all(|b| b.is_ascii_digit()))
+                .and_then(|s| s.parse::<u32>().ok())
+            else {
+                return ExitCode::from(2);
+            };
+            (None, number)
+        }
+        _ => return ExitCode::from(2),
     };
     let mut marker = String::new();
     // Parent applies CPU/memory/lifetime limits before any input/COM operation.
@@ -84,19 +101,18 @@ fn main() -> ExitCode {
     {
         return ExitCode::from(2);
     }
-    let path = PathBuf::from(&arguments[2]);
-    let directory = PathBuf::from(&arguments[3]);
-    if !directory.is_dir() {
+    let path = Path::new(&arguments[2]);
+    if directory.is_some_and(|dir| !dir.is_dir()) {
         return ExitCode::from(2);
     }
-    let mut shared_pixels = false;
+    let mut output = images::ImageOutput::new(directory);
     let result = match kind {
-        "native-image" | "image" => images::render(kind, &path, &directory, &mut shared_pixels),
-        "pdf" => pdf::render(&path, &directory),
-        "model" => models::render(kind, &path, &directory),
-        "technical" => technical::render(kind, &path, &directory),
+        "native-image" | "image" => images::render(kind, path, &mut output),
+        "pdf" => pdf::render(path, page_index, &mut output),
+        "model" => models::render(kind, path, directory),
+        "technical" => technical::render(kind, path, directory),
         "archive" | "office" | "spreadsheet" | "document" | "text" | "source" | "table" => {
-            readers::render(kind, &path, &directory)
+            readers::render(kind, path, directory)
         }
         _ => Err(WorkerError::Unsupported(
             "Этот обработчик ещё не поддерживается Rust-модулем.",
@@ -123,11 +139,16 @@ fn main() -> ExitCode {
     let response = serde_json::json!({
         "Success": success, "Summary": summary, "Error": error, "Unsupported": unsupported,
         "InfrastructureFailure": infrastructure, "ProtocolVersion": 1, "Kind": kind,
-        "SharedPixels": shared_pixels
+        "SharedPixels": output.shared_pixels
     });
-    match File::create(directory.join("result.json"))
-        .and_then(|mut output| output.write_all(response.to_string().as_bytes()))
-    {
+    let sent = if let Some(dir) = directory {
+        File::create(dir.join("result.json"))
+            .and_then(|mut file| file.write_all(response.to_string().as_bytes()))
+    } else {
+        let mut stdout = io::stdout().lock();
+        writeln!(stdout, "QPRESULT1 {response}").and_then(|_| stdout.flush())
+    };
+    match sent {
         Ok(()) if success => ExitCode::SUCCESS,
         Ok(()) => ExitCode::from(1),
         Err(_) => ExitCode::from(2),

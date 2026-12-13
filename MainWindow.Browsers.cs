@@ -40,6 +40,15 @@ public partial class MainWindow
     // and may finish successfully after that file has been superseded.
     private async Task EnsureBrowserAsync(Browser browser, CancellationToken token)
     {
+        // A composition control can capture frames as soon as it has a layout,
+        // even before its CoreWebView2 exists. Attach only on actual demand.
+        if (browser.Parent is null)
+        {
+            var host = browser == PdfWebView ? PdfView : browser == ModelWebView ? ModelView :
+                browser == SpreadsheetWebView ? SpreadsheetView : throw new InvalidOperationException();
+            host.Children.Add(browser);
+            UpdateLayout();
+        }
         var initialization = browser == PdfWebView ? _pdfInitializationTask ??= StartBrowserAsync(browser) :
             browser == ModelWebView ? _modelInitializationTask ??= StartBrowserAsync(browser) :
             _spreadsheetInitializationTask ??= StartBrowserAsync(browser);
@@ -85,7 +94,10 @@ public partial class MainWindow
             throw;
         }
         if (browser.Parent is null) return;
-        await browser.EnsureCoreWebView2Async(environment).WaitAsync(BrowserStartBudget);
+        // Do not retain local document history or the model cache between sessions.
+        var options = environment.CreateCoreWebView2ControllerOptions();
+        options.IsInPrivateModeEnabled = true;
+        await browser.EnsureCoreWebView2Async(environment, options).WaitAsync(BrowserStartBudget);
         if (browser.Parent is null) return;
         var core = browser.CoreWebView2;
         core.ProcessFailed += (_, args) =>
@@ -140,6 +152,5 @@ public partial class MainWindow
         parent.Children.Remove(failed);
         try { failed.Dispose(); } catch (Exception error) when (IsBrowserFailure(error)) { }
         RegisterName(fresh.Name, fresh);
-        parent.Children.Add(fresh);
     }
 }

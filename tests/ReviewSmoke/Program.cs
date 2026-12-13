@@ -30,6 +30,19 @@ internal static class Program
     private static int Main()
     {
         var exit = 1;
+        var args = Environment.GetCommandLineArgs();
+        var folder = Array.IndexOf(args, "--jpg-folder");
+        var measure = args.Contains("--resources");
+        if ((measure && folder < 0) || folder == args.Length - 1)
+        {
+            Console.Error.WriteLine("Expected --jpg-folder <directory> [--full] [--cold] [--paint] [--resources]");
+            return 1;
+        }
+        if (measure) Environment.SetEnvironmentVariable("QUICKPREVIEW_DEBUG_LOGS", null);
+#if DEBUG
+        else if (folder < 0) Environment.SetEnvironmentVariable("QUICKPREVIEW_DEBUG_LOGS", "1");
+#endif
+        using var resources = measure ? new JpegResources() : null;
         var app = new App();
         app.InitializeComponent();
         var startup = typeof(App).GetMethod("App_OnStartup", Flags)!;
@@ -38,16 +51,18 @@ internal static class Program
         {
             try
             {
-                Directory.CreateDirectory(Output);
                 window = new MainWindow();
                 app.MainWindow = window;
                 window.IsVisibleChanged += (_, e) =>
                 {
                     if (e.NewValue is true) throw new InvalidOperationException("The test window must remain hidden.");
                 };
-                var args = Environment.GetCommandLineArgs();
-                var folder = Array.IndexOf(args, "--jpg-folder");
-                if (folder >= 0) await CheckJpegNavigationAsync(args[folder + 1]);
+                if (folder >= 0)
+                {
+                    resources?.Sample("start");
+                    await CheckJpegNavigationAsync(args[folder + 1], resources);
+                    if (resources is not null) await resources.CheckIdleAsync();
+                }
                 else await RunAsync();
                 Console.WriteLine($"PASS {checks} review checks without activation, real Shell actions or clipboard access.");
                 exit = 0;
@@ -73,7 +88,7 @@ internal static class Program
     private static Task Prepare(string path, string? other = null) =>
         ((Task)Invoke("LoadRequestAsync", path, true, false, false, false, other, true)!).WaitAsync(TimeSpan.FromSeconds(15));
 
-    private static async Task CheckJpegNavigationAsync(string directory)
+    private static async Task CheckJpegNavigationAsync(string directory, JpegResources? resources)
     {
         // Decode in the hidden WPF host. No pixel capture, Explorer, input or path logging.
         var files = Directory.EnumerateFiles(directory, "*.jpg").OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
@@ -131,6 +146,7 @@ internal static class Program
             memory.Add(process.PrivateMemorySize64 / 1048576);
             Console.WriteLine($"JPEG #{i + 1} prep={timings[^1]}ms total={elapsed.ElapsedMilliseconds}ms handles={process.HandleCount} working={process.WorkingSet64 / 1048576}MiB speculativeLead={delay}ms cached={hit} view={View()}");
             Check(View() == "ImageView" && Displayed() == files[i] && !window.IsVisible, "JPEG request did not match");
+            resources?.Track(i + 1, i + 1 == files.Length);
             await Task.Delay(170);
         }
         var sorted = timings.Skip(1).OrderBy(value => value).ToArray();
@@ -150,6 +166,111 @@ internal static class Program
         await Task.WhenAll(burst);
         Console.WriteLine($"Burst: last settled in {latest.ElapsedMilliseconds}ms after 16 selections");
         Check(Displayed() == files[15 % files.Length] && View() == "ImageView" && !window.IsVisible, "Latest rapid JPEG");
+        resources?.Track(files.Length + 16, true);
+    }
+
+    // Keep only weak references. The async navigation loop (and its offscreen
+    // DrawingVisuals) must return before we check for surviving source pixels.
+    private sealed class JpegResources : IDisposable
+    {
+        private readonly string temp = Path.Combine(Path.GetTempPath(), "qp-smoke-" + Guid.NewGuid().ToString("N"));
+        private readonly FileSystemWatcher tempWatch, logWatch;
+        private readonly List<WeakReference<BitmapSource>> frames = new();
+        private readonly long initialLogs;
+        private readonly object cache;
+        private readonly PropertyInfo bytes;
+        private int tempEvents, logEvents, errors;
+        private long peakBytes;
+
+        public JpegResources()
+        {
+            Directory.CreateDirectory(temp);
+            Environment.SetEnvironmentVariable("TEMP", temp);
+            Environment.SetEnvironmentVariable("TMP", temp);
+            tempWatch = Watch(temp, "*", true, (_, e) =>
+            {
+                var name = e.Name ?? "";
+                if (name.Split(Path.DirectorySeparatorChar).Contains("QuickPreview", StringComparer.OrdinalIgnoreCase) ||
+                    Path.GetFileName(name).ToLowerInvariant() is ".active" or "preview.bgra" or "result.json")
+                    Interlocked.Increment(ref tempEvents);
+            });
+            logWatch = Watch(AppContext.BaseDirectory, "preview-*.jsonl", false, (_, _) => Interlocked.Increment(ref logEvents));
+            initialLogs = LogBytes();
+            var type = typeof(MainWindow).Assembly.GetType("QuickPreview.RenderedPreviewCache")!;
+            cache = type.GetField("Shared", Flags)!.GetValue(null)!;
+            bytes = type.GetProperty("Bytes", Flags)!;
+        }
+
+        private FileSystemWatcher Watch(string directory, string filter, bool recursive, FileSystemEventHandler onChange)
+        {
+            var watcher = new FileSystemWatcher(directory, filter)
+            {
+                IncludeSubdirectories = recursive,
+                NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.LastWrite | NotifyFilters.Size
+            };
+            watcher.Created += onChange;
+            watcher.Changed += onChange;
+            watcher.Deleted += onChange;
+            watcher.Renamed += (sender, e) => onChange(sender, e);
+            watcher.Error += (_, _) => Interlocked.Increment(ref errors);
+            watcher.EnableRaisingEvents = true;
+            return watcher;
+        }
+
+        private static long LogBytes() => new DirectoryInfo(AppContext.BaseDirectory)
+            .EnumerateFiles("preview-*.jsonl").Sum(file => file.Length);
+        private long CacheBytes => (long)bytes.GetValue(cache)!;
+        private int Live => frames.Count(reference => reference.TryGetTarget(out _));
+
+        public void Track(int count, bool last)
+        {
+            frames.Add(new WeakReference<BitmapSource>((BitmapSource)Element<Image>("PreviewImage").Source));
+            var size = CacheBytes;
+            peakBytes = Math.Max(peakBytes, size);
+            Check(size >= 0 && size <= 128L * 1024 * 1024, "Decoded image cache exceeded its budget");
+            if (last || count % 20 == 0) Sample($"#{count}");
+        }
+
+        public void Sample(string stage)
+        {
+            using var process = Process.GetCurrentProcess();
+            Console.WriteLine($"Resources {stage} private={process.PrivateMemorySize64 / 1048576}MiB " +
+                $"working={process.WorkingSet64 / 1048576}MiB handles={process.HandleCount} live={Live}/{frames.Count} " +
+                $"cacheBytes={CacheBytes} gc={GC.CollectionCount(0)}/{GC.CollectionCount(1)}/{GC.CollectionCount(2)}");
+        }
+
+        public async Task CheckIdleAsync()
+        {
+            window.HidePreview();
+            Sample("hidden");
+            Check(!window.IsVisible && Element<Image>("PreviewImage").Source is null, "Hidden preview retained its source");
+            await Task.Delay(TimeSpan.FromSeconds(35));
+            Sample("idle-35s");
+            var idleBytes = CacheBytes;
+            Check(Live == 0, "Large shared bitmaps remain reachable after the idle trim");
+
+            // Separate diagnostic only. No forced collections by the harness during navigation or idle.
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            await Task.Delay(300);
+            Sample("after-forced-GC");
+            var logDelta = LogBytes() - initialLogs;
+            Console.WriteLine($"Storage tempEvents={tempEvents} logEvents={logEvents} logDelta={logDelta} watcherErrors={errors} peakCacheBytes={peakBytes}");
+            Check(errors == 0 && tempEvents == 0 && !Directory.Exists(Path.Combine(temp, "QuickPreview")),
+                "JPEG navigation touched the temporary worker workspace or the watcher failed");
+            Check(logEvents == 0 && logDelta == 0, "JPEG navigation wrote diagnostic logs");
+            Check(peakBytes > 0 && idleBytes == 0, "Decoded image cache must be populated, then empty after idle");
+            Check(Live == 0, "Source bitmaps survived cache eviction and final collection");
+        }
+
+        public void Dispose()
+        {
+            tempWatch.Dispose();
+            logWatch.Dispose();
+            try { Directory.Delete(temp); } // Only remove our own empty directory.
+            catch (IOException) { }
+        }
     }
 
     private static async Task RunAsync()
@@ -407,9 +528,9 @@ internal static class Program
     private static async Task CheckHiddenBrowserAsync(string fixtures)
     {
         Microsoft.Web.WebView2.Core.CoreWebView2Environment.SetLoaderDllFolderPath(AppContext.BaseDirectory);
-        var environment = Microsoft.Web.WebView2.Core.CoreWebView2Environment.CreateAsync(
-            userDataFolder: Path.Combine(Output, "BrowserProfile"));
-        Field("_webEnvironmentTask").SetValue(window, environment);
+        void UseTestProfile() => Field("_webEnvironmentTask").SetValue(window,
+            Microsoft.Web.WebView2.Core.CoreWebView2Environment.CreateAsync(userDataFolder: Path.Combine(Output, "BrowserProfile")));
+        UseTestProfile();
         var pdf = Path.Combine(AppContext.BaseDirectory, "preview.pdf");
         await Prepare(pdf);
         Check(View() == "PdfView", "WebView PDF opens after simulated failure: " + View() + " " + Element<TextBlock>("ErrorText").Text);
@@ -419,12 +540,42 @@ internal static class Program
         Check(View() == "ModelView", "Hidden WebView loads OBJ: " + View() + " " + Element<TextBlock>("ErrorText").Text);
         var browser = Element<Microsoft.Web.WebView2.Wpf.WebView2CompositionControl>("ModelWebView");
         Check((bool)Invoke("BrowserWorkNeeded", browser)!, "Hidden model stays awake while awaiting Explorer confirmation");
+        Check(browser.CoreWebView2.Profile.IsInPrivateModeEnabled, "3D preview uses an ephemeral profile");
+        var orientation = typeof(MainWindow).Assembly.GetType("QuickPreview.ModelPreviewService")!
+            .GetMethod("UsesExplorer3DOrientation", Flags)!;
+        bool UsesProvider(string path) => (bool)orientation.Invoke(null, new object[] { path })!;
+        var ortho = await browser.CoreWebView2.ExecuteScriptAsync("!!window.quickPreviewModel.viewer.GetViewer().camera.isOrthographicCamera");
+        Check(ortho == (UsesProvider(model) ? "true" : "false") && !UsesProvider("other.glb"),
+            "Camera follows the installed Explorer thumbnail provider");
         var before = await browser.CoreWebView2.ExecuteScriptAsync("(()=>{const q=window.quickPreviewModel;document.getElementById('viewport').dispatchEvent(new Event('pointerdown')); const c=q.viewer.GetViewer().GetCamera().Clone(); c.eye.x+=2; q.viewer.GetViewer().SetCamera(c);return q.captureCamera();})()");
         Check(before.Length > 10, "Manually moved model camera is serializable");
         Field("_previewLoading").SetValue(window, false);
         await (Task)Invoke("RefreshFileAsync")!;
         var after = await browser.CoreWebView2.ExecuteScriptAsync("window.quickPreviewModel.captureCamera()");
         Check(before == after, $"F5 restores model camera. Before {before} after {after}");
+        // On build machines without the handler, simulate just the manifest
+        // flag. On the target PC test the real registration end-to-end.
+        string? fixtureOverride = null;
+        if (!new[] { "unit.STL", "unit.obj", "unit.3mf", "a.ply", "a.amf", "a.off", "a.step", "a.stp" }.All(UsesProvider))
+            fixtureOverride = await browser.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(@"
+                const originalFetch = window.fetch;
+                window.fetch = async (...args) => {
+                    const response = await originalFetch(...args);
+                    if (!String(args[0]).startsWith('config.json?')) return response;
+                    return Response.json({ ...await response.json(), explorer3DOrientation: true });
+                };");
+        try
+        {
+            await StlOrientation.CheckAsync(fixtures, browser.CoreWebView2, path => Prepare(path), () =>
+            {
+                Field("_previewLoading").SetValue(window, false);
+                return (Task)Invoke("RefreshFileAsync")!;
+            }, Check);
+        }
+        finally
+        {
+            if (fixtureOverride is not null) browser.CoreWebView2.RemoveScriptToExecuteOnDocumentCreated(fixtureOverride);
+        }
         await Prepare(pdf);
         Check(View() == "PdfView" && !window.IsVisible, "Reuse PDF after 3D without showing a window");
         var book = Path.Combine(fixtures, "report.xlsx");
@@ -464,6 +615,35 @@ internal static class Program
                 Element<TextBlock>("FileNameText").Text == Path.GetFileName(target),
                 $"Superseded mixed requests must leave {panel} and its correct file, got {View()}");
         }
+        Invoke("ReleaseIdleResources");
+        Check(ReferenceEquals(browser, window.FindName("ModelWebView")), "Do not unload an active preview");
+        using var renderer = Process.GetProcessById((int)browser.CoreWebView2.BrowserProcessId);
+        using var host = Process.GetCurrentProcess();
+        window.HidePreview();
+        if (Environment.GetCommandLineArgs().Contains("--browser-idle"))
+        {
+            Console.WriteLine($"Hidden viewer: private={host.PrivateMemorySize64 / 1048576}MiB working={host.WorkingSet64 / 1048576}MiB");
+            await Task.Delay(TimeSpan.FromSeconds(35));
+            host.Refresh();
+            var cpuAtRest = host.TotalProcessorTime;
+            await Task.Delay(3000);
+            host.Refresh();
+            Console.WriteLine($"Idle viewer: private={host.PrivateMemorySize64 / 1048576}MiB working={host.WorkingSet64 / 1048576}MiB browserExited={renderer.HasExited} CPU in 3s={(host.TotalProcessorTime-cpuAtRest).TotalMilliseconds}ms");
+            Check(renderer.HasExited, "The user-data profile must not retain an idle browser process");
+        }
+        else Invoke("ReleaseIdleResources");
+        Check(!ReferenceEquals(browser, window.FindName("ModelWebView")) && Field("_webEnvironmentTask").GetValue(window) is null &&
+            Field("_pdfInitializationTask").GetValue(window) is null && Field("_modelInitializationTask").GetValue(window) is null &&
+            Field("_spreadsheetInitializationTask").GetValue(window) is null, "Idle releases all three WebView controllers");
+        foreach (var name in new[] { "ModelWebView", "PdfWebView", "SpreadsheetWebView" })
+            Check(Element<FrameworkElement>(name).Parent is null, name + " stays detached until needed");
+        UseTestProfile();
+        await Prepare(model);
+        Check(View() == "ModelView" && Displayed() == model, "3D preview restarts after idle release");
+        await Prepare(book);
+        Check(View() == "SpreadsheetView" && Displayed() == book, "Spreadsheet restarts after idle release");
+        await Prepare(pdf);
+        Check(View() == "PdfView" && Displayed() == pdf, "PDF restarts after idle release");
     }
 
     private static void CheckSeekAndPause()

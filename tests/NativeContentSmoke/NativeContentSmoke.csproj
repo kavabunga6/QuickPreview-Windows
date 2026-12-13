@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net6.0-windows10.0.17763.0</TargetFramework><UseWPF>true</UseWPF><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><PlatformTarget>x64</PlatformTarget></PropertyGroup>
   <ItemGroup><ProjectReference Include="../../QuickPreview.csproj" />
+    <Compile Include="../../WorkerPipe.cs" Link="WorkerPipe.cs" />
     <Compile Include="../../WorkerProcess.cs" Link="WorkerProcess.cs" />
     <Compile Include="../../WorkerWorkspace.cs" Link="WorkerWorkspace.cs" />
     <Compile Include="../../PreviewDecodePriority.cs" Link="PreviewDecodePriority.cs" />

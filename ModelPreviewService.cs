@@ -1,3 +1,4 @@
+using Microsoft.Win32;
 using System.IO;
 using System.Buffers.Binary;
 using System.IO.Compression;
@@ -25,6 +26,28 @@ internal static class ModelPreviewService
     {
         ".mtl", ".bin", ".png", ".jpg", ".jpeg", ".bmp", ".webp", ".gif", ".tga", ".dds", ".ktx2"
     };
+
+    // Match the actual thumbnail handler rather than assigning one camera to
+    // every CAD application. Only read fixed extension keys, never load a COM server.
+    internal static bool UsesExplorer3DOrientation(string path)
+    {
+        var ext = Path.GetExtension(path).ToLowerInvariant();
+        if (ext is not (".stl" or ".3mf" or ".amf" or ".obj" or ".ply" or ".off" or ".step" or ".stp"))
+            return false;
+        const string thumbnail = @"\ShellEx\{E357FCCD-A995-4576-B01F-234630154E96}";
+        const string explorer3D = "{16EAEC3D-A095-4F3D-9D29-FEAC9D26520D}";
+        try
+        {
+            foreach (var prefix in new[] { "", @"SystemFileAssociations\" })
+            {
+                using var key = Registry.ClassesRoot.OpenSubKey(prefix + ext + thumbnail);
+                if (key?.GetValue(null, null, RegistryValueOptions.DoNotExpandEnvironmentNames) is string handler)
+                    return string.Equals(handler, explorer3D, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException) { }
+        return false;
+    }
 
     public static bool Supports(string path) => Extensions.Contains(Path.GetExtension(path));
 
@@ -269,7 +292,11 @@ internal sealed class ModelPreviewSession : IDisposable
             {
                 var urls = _models.Keys.Select(name => ModelPreviewService.Origin + "/models/" + _sessionId + "/" +
                     string.Join('/', name.Split('/').Select(Uri.EscapeDataString))).ToArray();
-                var config = JsonSerializer.SerializeToUtf8Bytes(new { modelUrls = urls });
+                var config = JsonSerializer.SerializeToUtf8Bytes(new
+                {
+                    modelUrls = urls,
+                    explorer3DOrientation = ModelPreviewService.UsesExplorer3DOrientation(_models.Keys.First())
+                });
                 Respond(args, 200, "OK", config, "application/json; charset=utf-8");
                 return;
             }

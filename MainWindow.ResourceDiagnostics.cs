@@ -13,6 +13,13 @@ public partial class MainWindow
     private void RecordResourceSample(string stage)
     {
 #if DEBUG
+        if (PreviewDebugLog.Enabled) QueueResourceSample(stage);
+#endif
+    }
+
+#if DEBUG
+    private void QueueResourceSample(string stage)
+    {
         var depth = NavigationQueueDepth;
         var peak = PeakNavigationQueueDepth;
         if (Interlocked.CompareExchange(ref _samplingResources, 1, 0) != 0) return;
@@ -53,10 +60,8 @@ public partial class MainWindow
             catch (Exception ex) { Debug.WriteLine($"Resource sample: {ex.GetType().Name}"); }
             finally { Volatile.Write(ref _samplingResources, 0); }
         });
-#endif
     }
 
-#if DEBUG
     // Debug only, x64. Snapshot the current process's handle table without querying
     // object names. Type indices vary by boot, so label known types via live probes.
     private static Dictionary<string, int>? SnapshotHandleTypes(IntPtr process)

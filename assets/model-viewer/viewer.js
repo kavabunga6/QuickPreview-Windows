@@ -194,11 +194,32 @@
     return true;
   };
 
+  // Explorer3DPreview rotates native coordinates by Y(-0.68), then X(0.52).
+  // Apply the inverse to the eye direction. Match OV's Z-up root rotation
+  // (x,y,z) -> (x,z,-y) for both the eye and the provider's fixed +Y axis.
+  const orientLikeExplorer = (native, upVector) => {
+    const camera = native.GetCamera().Clone();
+    const { center, eye } = camera;
+    const distance = Math.hypot(eye.x - center.x, eye.y - center.y, eye.z - center.z);
+    const yaw = 0.68, pitch = 0.52;
+    const horizontal = distance * Math.cos(pitch);
+    const y = distance * Math.sin(pitch), z = horizontal * Math.cos(yaw);
+    const zUp = upVector === OV.Direction.Z;
+    eye.x = center.x + horizontal * Math.sin(yaw);
+    eye.y = center.y + (zUp ? z : y);
+    eye.z = center.z + (zUp ? -y : z);
+    camera.up = zUp ? new OV.Coord3D(0, 0, -1) : new OV.Coord3D(0, 1, 0);
+    native.SetCamera(camera);
+  };
+
   fetch('config.json?session=' + encodeURIComponent(query.get('session')), { signal: configRequest.signal })
     .then(response => { if (!response.ok) throw new Error('Missing model manifest'); return response.json(); })
     .then(config => {
       if (disposed) return;
+      const matchExplorer = config.explorer3DOrientation === true;
+      let importedUpVector;
       viewer = new OV.EmbeddedViewer(viewport, {
+        ...(matchExplorer ? { projectionMode: OV.ProjectionMode.Orthographic } : {}),
         backgroundColor: light ? new OV.RGBAColor(239, 240, 243, 255) : new OV.RGBAColor(20, 21, 25, 255),
         defaultColor: light ? new OV.RGBColor(122, 146, 176) : new OV.RGBColor(163, 185, 215),
         defaultLineColor: light ? new OV.RGBColor(36, 49, 68) : new OV.RGBColor(220, 228, 240),
@@ -211,6 +232,7 @@
           status.hidden = true;
           loaded = true;
           fittedSphere ||= viewer.GetViewer().GetBoundingSphere(() => true);
+          if (matchExplorer) orientLikeExplorer(viewer.GetViewer(), importedUpVector);
           fitDirty = true;
           fit.disabled = false;
           edges.disabled = triangles > limits.maxEdgeTriangles;
@@ -219,7 +241,11 @@
           window.quickPreviewModel = {
             viewer, triangles, meshes,
             captureCamera() {
-              return fitMode ? null : viewer.GetViewer().GetCamera();
+              if (fitMode && !matchExplorer) return null;
+              const camera = viewer.GetViewer().GetCamera();
+              // Fit keeps the model's current direction. Refit it against the new
+              // bounds on F5, while manual zoom and pan keep their exact pose.
+              return fitMode ? { ...camera, fit: true } : camera;
             },
             restoreCamera(saved) {
               if (!saved || disposed) return;
@@ -233,8 +259,9 @@
                 }
               }
               if (Number.isFinite(saved.fov)) camera.fov = saved.fov;
-              fitMode = false;
+              fitMode = matchExplorer && saved.fit === true;
               native.SetCamera(camera);
+              if (fitMode) fitDirty = true;
               requestRender();
             }
           };
@@ -313,6 +340,7 @@
         onImportSuccess: result => {
           if (disposed) return;
           if (!withinBudget(result.model)) { fail('complexity'); return; }
+          importedUpVector = result.upVector;
           callbacks.onImportSuccess(result);
         }
       });

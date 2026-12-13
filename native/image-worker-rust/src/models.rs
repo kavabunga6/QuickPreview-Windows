@@ -20,7 +20,7 @@ const COMPANIONS: &[&str] = &[
     "mtl", "bin", "png", "jpg", "jpeg", "bmp", "webp", "gif", "tga", "dds", "ktx2",
 ];
 
-pub(crate) fn render(kind: &str, path: &Path, out: &Path) -> Result<String> {
+pub(crate) fn render(kind: &str, path: &Path, out: Option<&Path>) -> Result<String> {
     if kind != "model" || !EXTENSIONS.contains(&extension(path).as_str()) {
         return Err(WorkerError::Unsupported(
             "Этот 3D-формат не поддерживается обработчиком Rust.",
@@ -67,7 +67,7 @@ pub(crate) fn render(kind: &str, path: &Path, out: &Path) -> Result<String> {
         scan.walk(parent, 0)?;
     }
     // Preserve selected-model-first ordering, matching the C# dictionary's insertion order.
-    let mut output = File::create(out.join("payload.json"))?;
+    let mut output = Vec::new();
     output.write_all(b"{\"Files\":{")?;
     for (index, (name, filename)) in files.iter().enumerate() {
         if index != 0 {
@@ -83,10 +83,11 @@ pub(crate) fn render(kind: &str, path: &Path, out: &Path) -> Result<String> {
         )?;
     }
     output.write_all(b"}}")?;
+    crate::write_payload_bytes(out, &output)?;
     Ok("3D • проверка модели и ограниченный список сопутствующих файлов".to_owned())
 }
 
-fn write_json(output: &mut File, value: &str) -> Result<()> {
+fn write_json(output: &mut Vec<u8>, value: &str) -> Result<()> {
     serde_json::to_writer(output, value).map_err(io::Error::other)?;
     Ok(())
 }

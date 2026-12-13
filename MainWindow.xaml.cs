@@ -80,6 +80,10 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        // Keep the named controls out of the compositor until EnsureBrowserAsync.
+        PdfView.Children.Remove(PdfWebView);
+        ModelView.Children.Remove(ModelWebView);
+        SpreadsheetView.Children.Remove(SpreadsheetWebView);
         _mediaTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
         _mediaTimer.Tick += (_, _) => UpdateMediaPosition();
         _audioPlayer.MediaOpened += (_, _) => HandleMediaOpened();
@@ -251,6 +255,7 @@ public partial class MainWindow : Window
     private void HidePreviewCore(bool restoreFocus)
     {
         CancelImagePrefetch();
+        RenderedPreviewCache.Shared.TrimForHide(_displayed?.Path);
         DebugCancelPreview();
         ClearPendingImageHeader();
         _lastNavigationAt = null;

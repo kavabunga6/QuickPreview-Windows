@@ -90,6 +90,11 @@ internal static class Program
             Clear(cache);
             var current = new object[paths.Length];
             for (var index = 0; index < paths.Length; index++) current[index] = (await KeyAsync("native-image", paths[index]))!;
+            var visible = NewCache(maximumEntries: 3);
+            for (var i = 0; i < 3; i++) await StoreAsync(visible, current[i], a);
+            CacheType.GetMethod("TrimForHide", Methods)!.Invoke(visible, new object?[] { paths[1] });
+            Check(TryGet(visible, current[0], out _) && TryGet(visible, current[1], out _) && !TryGet(visible, current[2], out _),
+                "Hide drops speculation before the two displayed images.");
             await Task.WhenAll(Enumerable.Range(0, 24).Select(async index =>
             {
                 await StoreAsync(cache, current[index % current.Length], a);

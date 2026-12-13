@@ -106,7 +106,11 @@ internal static class Program
         var expectedPngHash = PixelsHash(beforePng);
         Check(afterPng.IsFrozen && afterPng.PixelWidth == 320 && afterPng.PixelHeight == 240 &&
             expectedPngHash == PixelsHash(afterPng), "All PNG alpha/premultiplied pixels match the baseline exactly.");
-        if (application is null) VerifyAfterCollection(afterPng, expectedPngHash, "PNG");
+        if (application is null)
+        {
+            Check(afterPng is InteropBitmap, "PNG pixels are shared without a temporary file.");
+            VerifyAfterCollection(afterPng, expectedPngHash, "PNG");
+        }
         var alpha = new byte[4]; afterPng.CopyPixels(new Int32Rect(100, 100, 1, 1), alpha, 4, 0);
         Check(alpha[3] == 128, "The transparent PNG retains its original alpha.");
         ClearCache(); Environment.SetEnvironmentVariable("QUICKPREVIEW_RUST_WORKER", _candidate);

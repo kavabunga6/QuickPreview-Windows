@@ -1,6 +1,5 @@
 using Microsoft.Win32.SafeHandles;
 using System.Diagnostics;
-using System.Globalization;
 using System.IO;
 using System.IO.MemoryMappedFiles;
 using System.Runtime.InteropServices;
@@ -29,29 +28,14 @@ internal static class PreviewBitmapTransport
         private static extern bool DuplicateHandle(IntPtr source, SafeMemoryMappedFileHandle mapping,
             SafeProcessHandle target, out IntPtr handle, uint access, bool inherit, uint options);
 
-        internal async Task NegotiateAsync(Process child, CancellationToken token)
+        internal long Offer(Process child, int width, int height)
         {
-            // Older decoders and non-WIC fallbacks exit without making a request.
-            // Bound both the message size and the time spent waiting for it.
-            using var output = child.StandardOutput;
-            var buffer = new char[48];
-            var count = 0;
-            while (count < buffer.Length)
-            {
-                var read = await output.ReadAsync(buffer.AsMemory(count), token)
-                    .AsTask().WaitAsync(token).ConfigureAwait(false);
-                if (read == 0 && count == 0) return;
-                if (read == 0) break;
-                count += read;
-                if (buffer[count - 1] == '\n') break;
-            }
-            var parts = new string(buffer, 0, count).TrimEnd('\r', '\n').Split(' ');
-            if (count == 0 || buffer[count - 1] != '\n' || parts.Length != 3 || parts[0] != "QPBGR01" ||
-                !int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out _width) ||
-                !int.TryParse(parts[2], NumberStyles.None, CultureInfo.InvariantCulture, out _height))
-                throw new InvalidDataException("Некорректный запрос буфера изображения.");
-            var (_, length) = BufferSize(_width, _height);
-            token.ThrowIfCancellationRequested();
+            // A WIC decoder may fail mid-copy. A fallback can request a fresh
+            // mapping with different dimensions, never reuse incomplete pixels.
+            Dispose();
+            _width = width;
+            _height = height;
+            var (_, length) = BufferSize(width, height);
             var handle = IntPtr.Zero;
             try
             {
@@ -63,11 +47,10 @@ internal static class PreviewBitmapTransport
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                // A zero reply tells the worker to use the original file transport.
+                // A zero reply requests a bounded binary transfer over the same pipe.
             }
             if (handle == IntPtr.Zero) Dispose();
-            await child.StandardInput.WriteLineAsync(handle.ToInt64().ToString(CultureInfo.InvariantCulture))
-                .ConfigureAwait(false);
+            return handle.ToInt64();
         }
 
         // Only called after successful exit and explicit confirmation of CopyPixels.
@@ -150,7 +133,7 @@ internal static class PreviewBitmapTransport
         return bitmap;
     }
 
-    private static (int Stride, int Length) BufferSize(int width, int height)
+    internal static (int Stride, int Length) BufferSize(int width, int height)
     {
         if (width <= 0 || height <= 0 || width > 16384 || height > 16384 ||
             (long)width * height > 16_000_000)

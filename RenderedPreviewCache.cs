@@ -128,6 +128,20 @@ internal sealed class RenderedPreviewCache
         }
     }
 
+    internal void TrimForHide(string? displayedPath)
+    {
+        lock (_sync)
+        {
+            // Foreground hits are promoted to the front. An unused prefetch
+            // can be ahead of the displayed file, so discard that one first.
+            if (_recent.Count > 1 && displayedPath is not null &&
+                !string.Equals(_recent.First!.Value.Key.Path, displayedPath, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(_recent.First.Next!.Value.Key.Path, displayedPath, StringComparison.OrdinalIgnoreCase))
+                Remove(_recent.First);
+            while (_recent.Count > 2) Remove(_recent.Last!);
+        }
+    }
+
     internal void Clear()
     {
         lock (_sync) { _recent.Clear(); _bytes = 0; }

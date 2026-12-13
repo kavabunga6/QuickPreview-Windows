@@ -22,6 +22,7 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        Environment.SetEnvironmentVariable("QUICKPREVIEW_DEBUG_LOGS", "1");
         Directory.CreateDirectory(Output);
         var application = new App(); application.InitializeComponent();
         var startup = typeof(App).GetMethod("App_OnStartup", Methods)!;

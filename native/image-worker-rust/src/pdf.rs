@@ -11,7 +11,7 @@ use windows::Storage::StorageFile;
 use windows::Storage::Streams::InMemoryRandomAccessStream;
 use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
 
-use crate::{images, write_payload, Result, WorkerError};
+use crate::{images::ImageOutput, write_payload_bytes, Result, WorkerError};
 
 struct Apartment;
 
@@ -31,7 +31,7 @@ impl Drop for Apartment {
     }
 }
 
-pub(crate) fn render(path: &Path, directory: &Path) -> Result<String> {
+pub(crate) fn render(path: &Path, page_index: u32, output: &mut ImageOutput<'_>) -> Result<String> {
     if std::fs::metadata(path)?.len() > 256 * 1024 * 1024 {
         return Err(WorkerError::Invalid(
             "PDF больше 256 МБ для быстрого предпросмотра.",
@@ -46,7 +46,10 @@ pub(crate) fn render(path: &Path, directory: &Path) -> Result<String> {
     if page_count == 0 {
         return Err(WorkerError::Invalid("В PDF нет страниц для предпросмотра."));
     }
-    let page_index = requested_page(directory)?;
+    let page_index = match output.directory {
+        Some(directory) => requested_page(directory)?,
+        None => page_index,
+    };
     if page_index >= page_count {
         return Err(WorkerError::Invalid(
             "Запрошенная страница PDF не существует.",
@@ -97,14 +100,12 @@ pub(crate) fn render(path: &Path, directory: &Path) -> Result<String> {
             )?
             .get()?
             .DetachPixelData()?;
-        images::write_transport(directory, width, height, &pixels)?;
-        write_payload(
-            directory,
-            &serde_json::json!({
-                "Kind": "pdf", "PageCount": page_count, "PageIndex": page_index,
-                "Width": width, "Height": height
-            }),
-        )?;
+        output.send_pixels(width, height, &pixels)?;
+        let metadata = serde_json::json!({
+            "Kind": "pdf", "PageCount": page_count, "PageIndex": page_index,
+            "Width": width, "Height": height
+        });
+        write_payload_bytes(output.directory, &serde_json::to_vec(&metadata)?)?;
         Ok(format!("PDF · страница {} из {page_count}", page_index + 1))
     })();
     let _ = page.Close();

@@ -5,12 +5,15 @@ using QuickPreview;
 
 // This console app doubles as a disposable, deliberately slow/failed decoder.
 // It never loads an application, opens a window, or requires real Explorer input.
-if (args.Length == 4 && args[0] == "--preview-worker-contained")
+var memory = args.Length is 3 or 4 && args[0] == "--preview-worker-memory-v1";
+if (memory || args.Length == 4 && args[0] == "--preview-worker-contained")
 {
+    if (memory && args[2].EndsWith(".bin", StringComparison.Ordinal)) return 2; // legacy launcher
     if (Console.ReadLine() != "QuickPreview-job-ready") return 2;
     var action = Path.GetFileNameWithoutExtension(args[2]);
     if (action == "hang") await Task.Delay(TimeSpan.FromMinutes(1));
-    if (action is "malformed" or "oversize" or "fallback" or "partial")
+    if (action == "largepayload") Console.WriteLine("QPDATA01 16777217");
+    if (action is "malformed" or "oversize" or "fallback" or "partial" or "short" or "repeat")
     {
         Console.WriteLine(action switch
         {
@@ -20,12 +23,20 @@ if (args.Length == 4 && args[0] == "--preview-worker-contained")
         });
         if (Console.ReadLine() is null) return 1;
         if (action == "partial") await Task.Delay(TimeSpan.FromMinutes(1));
-        if (action == "fallback")
+        if (action == "repeat")
         {
-            // Simulate WIC failing after negotiation, then a successful file fallback.
-            var source = System.Windows.Media.Imaging.BitmapSource.Create(1, 1, 96, 96,
-                System.Windows.Media.PixelFormats.Pbgra32, null, new byte[] { 70, 120, 195, 255 }, 4);
-            PreviewBitmapTransport.Write(source, args[3]);
+            Console.WriteLine("QPBGR01 2 2");
+            if (Console.ReadLine() is null) return 1;
+            Console.WriteLine("QPBGR01 3 3");
+        }
+        if (action is "fallback" or "short")
+        {
+            // An unfilled section must give way to a bounded in-pipe fallback.
+            Console.WriteLine("QPRAW01 1 1");
+            var output = Console.OpenStandardOutput();
+            output.Write(new byte[] { 70, 120, 195, 255 }, 0, action == "short" ? 2 : 4);
+            output.Flush();
+            if (action == "short") return 0;
         }
     }
     var result = new
@@ -34,7 +45,8 @@ if (args.Length == 4 && args[0] == "--preview-worker-contained")
         Unsupported = action == "unsupported", InfrastructureFailure = action == "infrastructure",
         Error = action
     };
-    await File.WriteAllTextAsync(Path.Combine(args[3], "result.json"), JsonSerializer.Serialize(result));
+    if (memory) Console.WriteLine("QPRESULT1 " + JsonSerializer.Serialize(result));
+    else await File.WriteAllTextAsync(Path.Combine(args[3], "result.json"), JsonSerializer.Serialize(result));
     return result.Success ? 0 : 1;
 }
 
@@ -92,12 +104,16 @@ try
     await Expect<InvalidDataException>(() => Jpeg("malformed"), "reject unbounded section request");
     await Expect<NotSupportedException>(() => Jpeg("oversize"), "reject excessive pixel count before mapping");
     await Expect<InvalidDataException>(() => Jpeg("missing"), "reject shared result without a mapping");
+    await Expect<InvalidDataException>(() => Jpeg("short"), "truncated raw reply rejected");
+    await Expect<InvalidDataException>(() => Jpeg("repeat"), "limit failed section retries");
+    await Expect<InvalidDataException>(() => RustPreviewBackend.TryPayloadAsync("text", Pdf("largepayload"), token),
+        "reject oversized data header before allocating a buffer");
     await Expect<NotSupportedException>(() => Jpeg("partial"), "deadline covers stalled section writer");
     Check(gate.CurrentCount == 1 && WorkerProcess.ActiveCount == 0, "section errors leave no pending worker");
     var fallback = await Jpeg("fallback");
     var pixelBytes = new byte[4];
     fallback!.Image.CopyPixels(pixelBytes, 4, 0);
-    Check(pixelBytes.SequenceEqual(new byte[] { 70, 120, 195, 255 }), "failed WIC writes never replace successful file fallback");
+    Check(pixelBytes.SequenceEqual(new byte[] { 70, 120, 195, 255 }), "failed WIC writes never replace successful pipe fallback");
     var stalledWatch = Stopwatch.StartNew();
     await Expect<NotSupportedException>(() => RustPreviewBackend.TryPrefetchImageAsync("native-image", stalledPhoto, token),
         "stalled prefetch terminates");

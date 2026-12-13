@@ -5,6 +5,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../QuickPreview.csproj" />
+    <None Include="../ResourceLifecycleSmoke/fixtures/cube.step" Link="cube.step" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../Fixtures/preview.pdf" Link="preview.pdf" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

@@ -3,7 +3,7 @@ use crate::{Result, WorkerError};
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::fmt::Write as FmtWrite;
 use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom};
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
@@ -29,7 +29,7 @@ impl Preview {
     }
 }
 
-pub(crate) fn render(kind: &str, path: &Path, out: &Path) -> Result<String> {
+pub(crate) fn render(kind: &str, path: &Path, out: Option<&Path>) -> Result<String> {
     if kind != "technical" {
         return Err(WorkerError::Unsupported(
             "Этот обработчик ожидает технический файл.",
@@ -81,8 +81,7 @@ pub(crate) fn render(kind: &str, path: &Path, out: &Path) -> Result<String> {
     }
     let summary = preview.summary.clone();
     let payload = serde_json::json!({"Text": preview.text, "Summary": preview.summary, "IsTruncated": preview.truncated});
-    serde_json::to_writer(File::create(out.join("payload.json"))?, &payload)
-        .map_err(io::Error::other)?;
+    crate::write_payload_bytes(out, &serde_json::to_vec(&payload)?)?;
     Ok(summary)
 }
 

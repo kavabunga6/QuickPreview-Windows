@@ -30,12 +30,82 @@ const MAX_SOURCE_EDGE: u32 = 32768;
 const MAX_OUTPUT_EDGE: u32 = 16384;
 const GENERIC_ERROR: &str = "Не удалось прочитать изображение. Файл может быть повреждён или использовать неподдерживаемую версию формата.";
 
-pub(crate) fn render(
-    kind: &str,
-    path: &Path,
-    directory: &Path,
-    shared_pixels: &mut bool,
-) -> Result<String> {
+/// A missing directory selects the pipe protocol. The existing file protocol
+/// only negotiates a section for its original, explicitly opted-in WIC path.
+pub(crate) struct ImageOutput<'a> {
+    pub(crate) directory: Option<&'a Path>,
+    pub(crate) shared_pixels: bool,
+}
+
+impl<'a> ImageOutput<'a> {
+    pub(crate) fn new(directory: Option<&'a Path>) -> Self {
+        Self {
+            directory,
+            shared_pixels: false,
+        }
+    }
+
+    fn copy_wic(
+        &mut self,
+        source: &IWICBitmapSource,
+        width: u32,
+        height: u32,
+        legacy_wic: bool,
+    ) -> Result<()> {
+        let (stride, bytes) = output_buffer_size(width, height)?;
+        let negotiate = self.directory.is_none()
+            || (legacy_wic && std::env::var("QUICKPREVIEW_WIC_SECTION").as_deref() == Ok("1"));
+        if negotiate {
+            if let Some(mut section) = PixelSection::request(width, height, bytes) {
+                // SAFETY: the tightly packed PBGRA view has exactly stride * height bytes.
+                unsafe {
+                    source.CopyPixels(ptr::null(), stride, section.pixels())?;
+                }
+                // Failed WIC copies must not publish incomplete pixels. A fallback
+                // decoder may negotiate a new section with different dimensions.
+                self.shared_pixels = true;
+                return Ok(());
+            }
+        }
+        let mut pixels = vec![0_u8; bytes];
+        // SAFETY: same checked stride and length as the shared section above.
+        unsafe {
+            source.CopyPixels(ptr::null(), stride, &mut pixels)?;
+        }
+        self.send_unmapped(width, height, &pixels)
+    }
+
+    pub(crate) fn send_pixels(&mut self, width: u32, height: u32, pixels: &[u8]) -> Result<()> {
+        let (_, bytes) = output_buffer_size(width, height)?;
+        if pixels.len() != bytes {
+            return Err(WorkerError::Invalid(
+                "Некорректные данные изображения предпросмотра.",
+            ));
+        }
+        if self.directory.is_none() {
+            if let Some(mut section) = PixelSection::request(width, height, bytes) {
+                section.pixels().copy_from_slice(pixels);
+                self.shared_pixels = true;
+                return Ok(());
+            }
+        }
+        self.send_unmapped(width, height, pixels)
+    }
+
+    fn send_unmapped(&self, width: u32, height: u32, pixels: &[u8]) -> Result<()> {
+        if let Some(directory) = self.directory {
+            return write_transport(directory, width, height, pixels);
+        }
+        // Exactly stride * height bytes, no delimiter before the final status.
+        let mut output = io::stdout().lock();
+        writeln!(output, "QPRAW01 {width} {height}")?;
+        output.write_all(pixels)?;
+        output.flush()?;
+        Ok(())
+    }
+}
+
+pub(crate) fn render(kind: &str, path: &Path, output: &mut ImageOutput<'_>) -> Result<String> {
     let extension = path
         .extension()
         .and_then(|value| value.to_str())
@@ -48,10 +118,10 @@ pub(crate) fn render(
     }
     let preserve_resolution = kind == "native-image";
     if extension == "png" && preserve_resolution {
-        return render_png(path, directory);
+        return render_png(path, output);
     }
     if extension == "svg" || extension == "svgz" {
-        return render_svg(path, directory);
+        return render_svg(path, output);
     }
     if extension == "kra" || extension == "ora" {
         let input = File::open(path)?;
@@ -86,22 +156,16 @@ pub(crate) fn render(
                 "Объединённое изображение слишком большое.",
             ));
         }
-        return render_pure(Cursor::new(bytes), directory, false);
+        return render_pure(Cursor::new(bytes), output, false);
     }
     // WIC provides installed Windows codecs, including HEIF/AVIF when present.
     // The Rust fallback covers interchange formats without native C delegates.
-    match render_wic(
-        path,
-        directory,
-        preserve_resolution,
-        &extension,
-        shared_pixels,
-    ) {
+    match render_wic(path, output, preserve_resolution, &extension) {
         Ok(summary) => Ok(summary),
         Err(WorkerError::Invalid(message)) => Err(WorkerError::Invalid(message)),
         Err(_) => render_pure(
             BufReader::new(File::open(path)?),
-            directory,
+            output,
             preserve_resolution,
         ),
     }
@@ -109,10 +173,9 @@ pub(crate) fn render(
 
 fn render_wic(
     path: &Path,
-    directory: &Path,
+    output: &mut ImageOutput<'_>,
     preserve_resolution: bool,
     extension: &str,
-    shared_pixels: &mut bool,
 ) -> Result<String> {
     let mut input = File::open(path)?;
     let mut signature = [0_u8; 8];
@@ -213,23 +276,13 @@ fn render_wic(
             source = converter.cast()?;
         }
         let (width, height) = source_size(&source)?;
-        let (stride, bytes) = output_buffer_size(width, height)?;
-        if let Some(mut section) = PixelSection::request(width, height, bytes) {
-            source.CopyPixels(ptr::null(), stride, section.pixels())?;
-            // A negotiated mapping alone is not proof of a complete image.
-            // If WIC failed, render_pure will return a file instead.
-            *shared_pixels = true;
-        } else {
-            let mut pixels = vec![0_u8; bytes];
-            source.CopyPixels(ptr::null(), stride, &mut pixels)?;
-            write_transport(directory, width, height, &pixels)?;
-        }
+        output.copy_wic(&source, width, height, true)?;
         Ok(summary(original_width, original_height, width, height))
     }
 }
 
 // The parent owns the section and reads it only after successful child exit.
-// The legacy on-disk transport remains available if either side opts out.
+// The memory protocol falls back to raw bytes in the pipe if mapping fails.
 struct PixelSection {
     view: MEMORY_MAPPED_VIEW_ADDRESS,
     bytes: usize,
@@ -237,9 +290,6 @@ struct PixelSection {
 
 impl PixelSection {
     fn request(width: u32, height: u32, bytes: usize) -> Option<Self> {
-        if std::env::var("QUICKPREVIEW_WIC_SECTION").as_deref() != Ok("1") {
-            return None;
-        }
         {
             let mut output = io::stdout().lock();
             writeln!(output, "QPBGR01 {width} {height}").ok()?;
@@ -269,7 +319,7 @@ impl PixelSection {
 
     fn pixels(&mut self) -> &mut [u8] {
         // SAFETY: the private mapping covers exactly the validated output size.
-        // WIC is its only writer, and the slice cannot outlive this view.
+        // This worker is its only writer, and the slice cannot outlive this view.
         unsafe { std::slice::from_raw_parts_mut(self.view.Value.cast(), self.bytes) }
     }
 }
@@ -302,7 +352,7 @@ unsafe fn frame_orientation(frame: &IWICBitmapFrameDecode) -> u16 {
 
 fn render_pure<R: std::io::BufRead + Seek>(
     mut input: R,
-    directory: &Path,
+    output: &mut ImageOutput<'_>,
     preserve_resolution: bool,
 ) -> Result<String> {
     use image::ImageDecoder;
@@ -365,7 +415,7 @@ fn render_pure<R: std::io::BufRead + Seek>(
         pixel[1] = green as u8;
         pixel[2] = red as u8;
     }
-    write_transport(directory, width, height, &pixels)?;
+    output.send_pixels(width, height, &pixels)?;
     Ok(summary(original_width, original_height, width, height))
 }
 
@@ -386,7 +436,7 @@ fn summary(original_width: u32, original_height: u32, width: u32, height: u32) -
     }
 }
 
-fn render_svg(path: &Path, directory: &Path) -> Result<String> {
+fn render_svg(path: &Path, output: &mut ImageOutput<'_>) -> Result<String> {
     if std::fs::metadata(path)?.len() > 2 * 1024 * 1024 {
         return Err(WorkerError::Invalid(
             "SVG слишком большой для быстрого предпросмотра.",
@@ -431,7 +481,7 @@ fn render_svg(path: &Path, directory: &Path) -> Result<String> {
     for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
-    write_transport(directory, width, height, &pixels)?;
+    output.send_pixels(width, height, &pixels)?;
     Ok(summary(original_width, original_height, width, height))
 }
 
@@ -480,7 +530,7 @@ impl Drop for Apartment {
     }
 }
 
-fn render_png(path: &Path, directory: &Path) -> Result<String> {
+fn render_png(path: &Path, output: &mut ImageOutput<'_>) -> Result<String> {
     let mut input = File::open(path)?;
     if input.metadata()?.len() > MAX_SOURCE_BYTES {
         return Err(WorkerError::Invalid(
@@ -556,10 +606,7 @@ fn render_png(path: &Path, directory: &Path) -> Result<String> {
             source = converter.cast()?;
         }
         let (width, height) = source_size(&source)?;
-        let (stride, bytes) = output_buffer_size(width, height)?;
-        let mut pixels = vec![0_u8; bytes];
-        source.CopyPixels(ptr::null(), stride, &mut pixels)?;
-        write_transport(directory, width, height, &pixels)?;
+        output.copy_wic(&source, width, height, false)?;
         let mut summary = format!("{oriented_width} × {oriented_height}");
         if ratio < 1.0 {
             summary.push_str(&format!(

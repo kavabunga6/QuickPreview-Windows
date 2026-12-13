@@ -249,20 +249,23 @@ public partial class MainWindow
     {
         if (timing.Finished) return;
         timing.Finished = true;
-        var (wait, file, processing) = DebugStageMilliseconds(timing, timing.PreparedAt ?? now);
-        var decoder = timing.Decoder;
-        PreviewDebugLog.Write(new PreviewDebugTimingEntry(DateTime.UtcNow, DebugFileId(timing.Path), status,
-            DebugMilliseconds(timing.StartedAt, now), timing.PreparedAt is { } prepared ? DebugMilliseconds(timing.StartedAt, prepared) : null,
-            wait, file, processing,
-            timing.FrameAt is { } frame ? DebugMilliseconds(timing.StartedAt, frame) : null,
-            timing.FrameAt is { } end && timing.PreparedAt is { } ready ? DebugMilliseconds(ready, end) : null,
-            timing.FrameAt is { } shown && timing.ExplorerAt is { } origin ? DebugMilliseconds(origin, shown) : null,
-            ExplorerToRequestMs: timing.ExplorerAt is { } signal ? DebugMilliseconds(signal, timing.StartedAt) : null,
-            QueueMs: DecodeTiming.Duration(decoder.Queued, decoder.Acquired),
-            StartMs: DecodeTiming.Duration(decoder.Acquired, decoder.Started),
-            WorkerMs: DecodeTiming.Duration(decoder.Started, decoder.Exited),
-            TransferMs: DecodeTiming.Duration(decoder.Exited, decoder.Transferred),
-            CacheHit: decoder.CacheHit, JoinedPrefetch: decoder.Joined, SharedPixels: decoder.SharedPixels));
+        if (PreviewDebugLog.Enabled)
+        {
+            var (wait, file, processing) = DebugStageMilliseconds(timing, timing.PreparedAt ?? now);
+            var decoder = timing.Decoder;
+            PreviewDebugLog.Write(new PreviewDebugTimingEntry(DateTime.UtcNow, DebugFileId(timing.Path), status,
+                DebugMilliseconds(timing.StartedAt, now), timing.PreparedAt is { } prepared ? DebugMilliseconds(timing.StartedAt, prepared) : null,
+                wait, file, processing,
+                timing.FrameAt is { } frame ? DebugMilliseconds(timing.StartedAt, frame) : null,
+                timing.FrameAt is { } end && timing.PreparedAt is { } ready ? DebugMilliseconds(ready, end) : null,
+                timing.FrameAt is { } shown && timing.ExplorerAt is { } origin ? DebugMilliseconds(origin, shown) : null,
+                ExplorerToRequestMs: timing.ExplorerAt is { } signal ? DebugMilliseconds(signal, timing.StartedAt) : null,
+                QueueMs: DecodeTiming.Duration(decoder.Queued, decoder.Acquired),
+                StartMs: DecodeTiming.Duration(decoder.Acquired, decoder.Started),
+                WorkerMs: DecodeTiming.Duration(decoder.Started, decoder.Exited),
+                TransferMs: DecodeTiming.Duration(decoder.Exited, decoder.Transferred),
+                CacheHit: decoder.CacheHit, JoinedPrefetch: decoder.Joined, SharedPixels: decoder.SharedPixels));
+        }
         if (ReferenceEquals(timing, _debugPreviewTiming))
         {
             if (_debugAwaitingSelection == 0) _debugTimingTimer?.Stop();

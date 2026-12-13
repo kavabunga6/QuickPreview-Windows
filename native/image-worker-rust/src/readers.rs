@@ -8,7 +8,7 @@ mod office;
 mod spreadsheet;
 mod text;
 
-pub(crate) fn render(kind: &str, path: &Path, out: &Path) -> Result<String> {
+pub(crate) fn render(kind: &str, path: &Path, out: Option<&Path>) -> Result<String> {
     let payload = match kind {
         "archive" => archive::read(path)?,
         "text" | "source" => text::read(path, kind == "source")?,
@@ -25,12 +25,7 @@ pub(crate) fn render(kind: &str, path: &Path, out: &Path) -> Result<String> {
         .to_owned();
     let bytes = serde_json::to_vec(&payload)
         .map_err(|_| WorkerError::Invalid("Не удалось подготовить результат предпросмотра."))?;
-    if bytes.len() > 16 * 1024 * 1024 {
-        return Err(WorkerError::Invalid(
-            "Результат предпросмотра превышает предел памяти.",
-        ));
-    }
-    std::fs::write(out.join("payload.json"), bytes)?;
+    crate::write_payload_bytes(out, &bytes)?;
     Ok(summary)
 }
 

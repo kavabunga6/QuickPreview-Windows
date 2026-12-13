@@ -9,6 +9,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../WorkerPipe.cs" Link="WorkerPipe.cs" />
     <Compile Include="../../WorkerProcess.cs;../../WorkerWorkspace.cs;../../PreviewDecodePriority.cs;../../IsolatedPreviewWorker.cs" />
     <Compile Include="../../FolderPreviewService.cs;../../PreviewBitmapTransport.cs;../../RenderedPreviewCache.cs" />
     <Compile Include="../../NativePayloadCache.cs;../../RustPreviewBackend*.cs;../../RustPdfPreview.cs;../../NativePdfPreview.cs" />

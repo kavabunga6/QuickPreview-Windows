@@ -14,23 +14,42 @@ public partial class MainWindow
     private FolderPosition? _parentFolder;
     private bool _pinned;
     private bool _refreshing;
-    private readonly DispatcherTimer _cacheIdleTimer = new() { Interval = TimeSpan.FromMinutes(3) };
+    private readonly DispatcherTimer _cacheIdleTimer = new() { Interval = TimeSpan.FromSeconds(30) };
     internal bool IsFollowingSelection => !_pinned && _parentFolder is null;
 
     private void InitializePreviewTools()
     {
         _searchDelay.Tick += (_, _) => RefreshPreviewSearch();
-        _cacheIdleTimer.Tick += (_, _) =>
-        {
-            _cacheIdleTimer.Stop();
-            if (!IsVisible && !_presentationPending)
-            {
-                TrimCachesIfNeeded(idle: true);
-                RecordResourceSample("idle");
-            }
-        };
+        _cacheIdleTimer.Tick += (_, _) => ReleaseIdleResources();
+        Closed += (_, _) => _cacheIdleTimer.Stop();
         PreviewTabs.SelectionChanged += (_, _) => UpdatePreviewTools();
         RecordResourceSample("startup");
+    }
+
+    private void ReleaseIdleResources()
+    {
+        _cacheIdleTimer.Stop();
+        if (IsPreviewOpenOrPending || _previewLoading || Dispatcher.HasShutdownStarted) return;
+        var browserActive = _webEnvironmentTask is not null || ModelWebView.Parent is not null ||
+            PdfWebView.Parent is not null || SpreadsheetWebView.Parent is not null;
+        var releaseNativeMemory = RenderedPreviewCache.Shared.Bytes >= 16L * 1024 * 1024 || browserActive;
+        TrimCachesIfNeeded(idle: true);
+        // Suspended WebViews still retain renderers and native GPU resources.
+        // Keep them warm during quick switches; rebuild only when needed after idle.
+        if (browserActive)
+        {
+            DetachBudgetEnvironment();
+            ReplaceBrowser(ModelWebView);
+            ReplaceBrowser(PdfWebView);
+            ReplaceBrowser(SpreadsheetWebView);
+            _webEnvironmentTask = null;
+        }
+        // InteropBitmap owns native views after their section handles close.
+        // On an idle tray process no new allocation may trigger their finalizers.
+        // Never block on finalization, compact the heap or collect while browsing.
+        if (releaseNativeMemory)
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: false, compacting: false);
+        RecordResourceSample("idle");
     }
 
     private static void TrimCachesIfNeeded(bool idle = false)

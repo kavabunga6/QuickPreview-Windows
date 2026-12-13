@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.Globalization;
 using System.Text.Json;
 
 namespace QuickPreview;
@@ -10,6 +11,7 @@ internal sealed record PreviewWorkerResult(bool Success, string Summary, string?
     bool Unsupported = false, int ProtocolVersion = 0, string? Kind = null, bool InfrastructureFailure = false,
     bool SharedPixels = false)
 {
+    internal byte[]? Payload { get; init; }
     internal System.Windows.Media.Imaging.BitmapSource? SharedImage { get; init; }
 }
 
@@ -74,7 +76,7 @@ internal static class WorkerProcess
     }
 
     internal static Task<T?> RunAsync<T>(string executable, string kind, string path, bool rust, TimeSpan timeout,
-        object? request, Func<string, PreviewWorkerResult, T> read, CancellationToken token,
+        uint? pageIndex, Func<string, PreviewWorkerResult, T> read, CancellationToken token,
         bool prefetch = false, Func<Task<T?>>? checkCache = null, Func<T, Task>? store = null) where T : class =>
         Task.Run(async () =>
         {
@@ -102,31 +104,40 @@ internal static class WorkerProcess
                 token.ThrowIfCancellationRequested();
                 if (checkCache is not null && await checkCache().ConfigureAwait(false) is { } hit) return hit;
                 token.ThrowIfCancellationRequested();
-                workspace = new WorkerWorkspace(rust);
-                var directory = workspace.Location;
-                if (request is not null)
-                    await File.WriteAllTextAsync(Path.Combine(directory, "request.json"),
-                        JsonSerializer.Serialize(request), token).ConfigureAwait(false);
+                using var pipe = rust ? new WorkerPipe() : null;
+                var directory = string.Empty;
 #if DEBUG
                 if (timing is not null) { timing.Stage = "декодер"; timing.Started = Stopwatch.GetTimestamp(); }
 #endif
-                using var section = rust && kind == "native-image" &&
-                    Path.GetExtension(path).ToLowerInvariant() is ".jpg" or ".jpeg" or ".jpe" or ".jfif"
-                    ? new PreviewBitmapTransport.PixelSection() : null;
-                var exitCode = await ExecuteAsync(executable, kind, path, directory, timeout, section, token).ConfigureAwait(false);
+                var exitCode = pipe is null ? 0 :
+                    await ExecuteAsync(executable, kind, path, null, timeout, pipe, pageIndex, token).ConfigureAwait(false);
+                // Old workers reject the new command before reading the startup marker.
+                // Never retry after a response, timeout, failed decode or cancellation.
+                var legacy = pipe is null || (exitCode == 2 && !pipe.ReceivedData);
+                if (legacy)
+                {
+                    token.ThrowIfCancellationRequested();
+                    workspace = new WorkerWorkspace(rust);
+                    directory = workspace.Location;
+                    if (pageIndex.HasValue)
+                        await File.WriteAllTextAsync(Path.Combine(directory, "request.json"),
+                            JsonSerializer.Serialize(new { PageIndex = pageIndex.Value }), token).ConfigureAwait(false);
+                    exitCode = await ExecuteAsync(executable, kind, path, directory, timeout, null, null, token).ConfigureAwait(false);
+                }
 #if DEBUG
                 if (timing is not null) { timing.Stage = "чтение"; timing.Exited = Stopwatch.GetTimestamp(); }
 #endif
                 token.ThrowIfCancellationRequested();
-                var status = await ReadStatusAsync(directory, kind, rust, exitCode, token).ConfigureAwait(false);
+                if (LoaderFailure(exitCode)) throw new WorkerUnavailableException();
+                var status = legacy ? await ReadFileStatusAsync(directory, token).ConfigureAwait(false) : pipe!.Result;
                 token.ThrowIfCancellationRequested();
-                if (status is null) return null;
-                if (status.SharedPixels)
+                if (status is null) throw new NotSupportedException("Обработчик не вернул результат предпросмотра.");
+                if (!ValidateStatus(status, kind, rust, exitCode)) return null;
+                if (!legacy)
                 {
-                    if (section is null) throw new InvalidDataException("Неожиданный тип результата обработчика.");
-                    status = status with { SharedImage = section.Read() };
+                    status = pipe!.Complete(status);
 #if DEBUG
-                    if (timing is not null) timing.SharedPixels = true;
+                    if (timing is not null) timing.SharedPixels = status.SharedPixels;
 #endif
                 }
                 var preview = read(directory, status);
@@ -145,8 +156,8 @@ internal static class WorkerProcess
             }
         }, token);
 
-    private static async Task<int> ExecuteAsync(string executable, string kind, string path, string directory,
-        TimeSpan timeout, PreviewBitmapTransport.PixelSection? section, CancellationToken token)
+    private static async Task<int> ExecuteAsync(string executable, string kind, string path, string? directory,
+        TimeSpan timeout, WorkerPipe? pipe, uint? pageIndex, CancellationToken token)
     {
         var start = new ProcessStartInfo(executable)
         {
@@ -154,13 +165,12 @@ internal static class WorkerProcess
             RedirectStandardInput = true, WorkingDirectory = Path.GetDirectoryName(executable)!
         };
         start.Environment.Remove("QUICKPREVIEW_WIC_SECTION");
-        if (section is not null)
-        {
-            start.RedirectStandardOutput = true;
-            start.Environment["QUICKPREVIEW_WIC_SECTION"] = "1";
-        }
-        foreach (var argument in new[] { "--preview-worker-contained", kind, Path.GetFullPath(path), directory })
-            start.ArgumentList.Add(argument);
+        start.RedirectStandardOutput = pipe is not null;
+        start.ArgumentList.Add(pipe is null ? "--preview-worker-contained" : "--preview-worker-memory-v1");
+        start.ArgumentList.Add(kind);
+        start.ArgumentList.Add(Path.GetFullPath(path));
+        if (pipe is null) start.ArgumentList.Add(directory!);
+        else if (pageIndex.HasValue) start.ArgumentList.Add(pageIndex.Value.ToString(CultureInfo.InvariantCulture));
         using var job = new IsolatedPreviewWorker.PreviewJob();
         token.ThrowIfCancellationRequested();
         using var process = Start(start);
@@ -175,11 +185,18 @@ internal static class WorkerProcess
             {
                 job.Assign(process);
                 token.ThrowIfCancellationRequested();
-                using var input = process.StandardInput;
-                await input.WriteLineAsync("QuickPreview-job-ready").ConfigureAwait(false);
-                if (section is not null)
-                    await section.NegotiateAsync(process, deadline.Token).ConfigureAwait(false);
-                input.Close();
+                try
+                {
+                    using var input = process.StandardInput;
+                    await input.WriteLineAsync("QuickPreview-job-ready").ConfigureAwait(false);
+                    if (pipe is not null)
+                        await pipe.ReceiveAsync(process, kind, deadline.Token).ConfigureAwait(false);
+                }
+                catch (IOException error) when (pipe is { ReceivedData: false } && (error.HResult & 0xFFFF) is 109 or 232)
+                {
+                    // Older workers may close stdin before the parent can write the marker.
+                    // The exit code below distinguishes unsupported CLI from a loader error.
+                }
                 await process.WaitForExitAsync(deadline.Token).ConfigureAwait(false);
             }
             catch (Exception ex) when ((ex is Win32Exception or IOException) && process.HasExited && LoaderFailure(process.ExitCode))
@@ -220,24 +237,25 @@ internal static class WorkerProcess
     private static bool LoaderFailure(int exitCode) =>
         (uint)exitCode is 0xc0000135 or 0xc0000139 or 0xc000007b or 0xc0000142;
 
-    private static async Task<PreviewWorkerResult?> ReadStatusAsync(string directory, string kind, bool rust,
-        int exitCode, CancellationToken token)
+    private static async Task<PreviewWorkerResult?> ReadFileStatusAsync(string directory, CancellationToken token)
     {
         var path = Path.Combine(directory, "result.json");
-        if (LoaderFailure(exitCode))
-            throw new WorkerUnavailableException();
         if (!File.Exists(path) || new FileInfo(path).Length > 64 * 1024)
             throw new NotSupportedException("Обработчик не смог прочитать файл в пределах бюджета предпросмотра.");
-        var status = JsonSerializer.Deserialize<PreviewWorkerResult>(await File.ReadAllTextAsync(path, token).ConfigureAwait(false));
-        if (status is null || rust && (status.ProtocolVersion != 1 || status.Kind != kind))
+        return JsonSerializer.Deserialize<PreviewWorkerResult>(await File.ReadAllTextAsync(path, token).ConfigureAwait(false));
+    }
+
+    private static bool ValidateStatus(PreviewWorkerResult status, string kind, bool rust, int exitCode)
+    {
+        if (rust && (status.ProtocolVersion != 1 || status.Kind != kind))
             throw new InvalidDataException("Несовместимая версия модуля предпросмотра.");
         if (rust && !status.Success && exitCode == 1)
         {
-            if (status.Unsupported) return null;
+            if (status.Unsupported) return false;
             if (status.InfrastructureFailure) throw new WorkerUnavailableException();
         }
         if (!status.Success || exitCode != 0)
             throw new NotSupportedException(status.Error ?? "Не удалось прочитать файл предпросмотра.");
-        return status;
+        return true;
     }
 }
